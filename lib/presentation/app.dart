@@ -1,5 +1,7 @@
 import 'package:material_ui/material_ui.dart';
 
+import '../../data/services/local_notification_service.dart';
+import '../../data/services/native_payment_capture_service.dart';
 import '../../domain/repositories/contact_repository.dart';
 import '../../domain/repositories/expense_repository.dart';
 import 'screens/home_screen.dart';
@@ -10,10 +12,14 @@ class CuadraLoApp extends StatelessWidget {
     super.key,
     required this.contactRepository,
     required this.expenseRepository,
+    this.notificationService,
+    this.paymentCaptureService,
   });
 
   final ContactRepository contactRepository;
   final ExpenseRepository expenseRepository;
+  final LocalNotificationService? notificationService;
+  final NativePaymentCaptureService? paymentCaptureService;
 
   @override
   Widget build(BuildContext context) {
@@ -25,6 +31,8 @@ class CuadraLoApp extends StatelessWidget {
       home: HomeScreen(
         contactRepository: contactRepository,
         expenseRepository: expenseRepository,
+        notificationService: notificationService,
+        paymentCaptureService: paymentCaptureService,
       ),
     );
   }
