@@ -69,10 +69,13 @@ class _SplitExpenseSheetState extends State<SplitExpenseSheet> {
   final List<SelectedDebtor> _selectedDebtors = <SelectedDebtor>[];
   final Map<String, TextEditingController> _exactControllers =
       <String, TextEditingController>{};
+  final Map<String, String> _lastSyncedExactValues = <String, String>{};
+  final Set<String> _manuallyEditedExactKeys = <String>{};
 
   SplitMode _splitMode = SplitMode.equal;
   bool _includePayer = true;
   bool _isSaving = false;
+  bool _isProgrammaticExactUpdate = false;
   int _manualGuestCounter = 0;
 
   DeviceContactsPermission _contactsPermission =
@@ -102,7 +105,7 @@ class _SplitExpenseSheetState extends State<SplitExpenseSheet> {
     );
 
     _merchantController.addListener(_onFieldChanged);
-    _amountController.addListener(_onFieldChanged);
+    _amountController.addListener(_onTotalAmountChanged);
     _searchController.addListener(_onFieldChanged);
 
     _initDeviceContacts();
@@ -121,6 +124,37 @@ class _SplitExpenseSheetState extends State<SplitExpenseSheet> {
 
   void _onFieldChanged() {
     if (!mounted) return;
+    setState(() {
+      _formError = null;
+    });
+  }
+
+  void _onTotalAmountChanged() {
+    if (!mounted) return;
+    setState(() {
+      _formError = null;
+      _syncExactAmountsIfAuto();
+    });
+  }
+
+  void _onExactFieldChanged(String selectionKey) {
+    if (_isProgrammaticExactUpdate || !mounted) return;
+    final currentText = _exactControllers[selectionKey]?.text.trim() ?? '';
+    final syncedText = _lastSyncedExactValues[selectionKey] ?? '';
+
+    if (currentText == syncedText) {
+      _manuallyEditedExactKeys.remove(selectionKey);
+    } else {
+      _manuallyEditedExactKeys.add(selectionKey);
+    }
+
+    final allEmpty = _selectedDebtors.every(
+      (debtor) => (_exactControllers[debtor.selectionKey]?.text.trim() ?? '').isEmpty,
+    );
+    if (allEmpty) {
+      _manuallyEditedExactKeys.clear();
+    }
+
     setState(() {
       _formError = null;
     });
@@ -201,11 +235,12 @@ class _SplitExpenseSheetState extends State<SplitExpenseSheet> {
       );
       if (existingIndex >= 0) {
         final removed = _selectedDebtors.removeAt(existingIndex);
-        _exactControllers.remove(removed.selectionKey)?.dispose();
+        _disposeExactState(removed.selectionKey);
       } else {
         _selectedDebtors.add(candidate);
         _ensureExactController(candidate.selectionKey);
       }
+      _syncExactAmountsIfAuto();
     });
   }
 
@@ -215,8 +250,15 @@ class _SplitExpenseSheetState extends State<SplitExpenseSheet> {
       _selectedDebtors.removeWhere(
         (item) => item.selectionKey == debtor.selectionKey,
       );
-      _exactControllers.remove(debtor.selectionKey)?.dispose();
+      _disposeExactState(debtor.selectionKey);
+      _syncExactAmountsIfAuto();
     });
+  }
+
+  void _disposeExactState(String selectionKey) {
+    _exactControllers.remove(selectionKey)?.dispose();
+    _lastSyncedExactValues.remove(selectionKey);
+    _manuallyEditedExactKeys.remove(selectionKey);
   }
 
   TextEditingController _ensureExactController(
@@ -224,12 +266,12 @@ class _SplitExpenseSheetState extends State<SplitExpenseSheet> {
     double? initialAmount,
   }) {
     return _exactControllers.putIfAbsent(selectionKey, () {
-      final controller = TextEditingController(
-        text: initialAmount != null && initialAmount > 0
-            ? SpanishFormatters.formatEditableAmount(initialAmount)
-            : '',
-      );
-      controller.addListener(_onFieldChanged);
+      final initialText = initialAmount != null && initialAmount > 0
+          ? SpanishFormatters.formatEditableAmount(initialAmount)
+          : '';
+      _lastSyncedExactValues.putIfAbsent(selectionKey, () => initialText);
+      final controller = TextEditingController(text: initialText);
+      controller.addListener(() => _onExactFieldChanged(selectionKey));
       return controller;
     });
   }
@@ -240,29 +282,39 @@ class _SplitExpenseSheetState extends State<SplitExpenseSheet> {
       _splitMode = mode;
       _formError = null;
       if (mode == SplitMode.exact) {
-        _prefillExactFromEqualIfEmpty();
+        _syncExactAmountsIfAuto();
       }
     });
   }
 
-  void _prefillExactFromEqualIfEmpty() {
-    final total = _parsedTotalAmount;
-    if (total == null || total <= 0 || _selectedDebtors.isEmpty) return;
+  void _syncExactAmountsIfAuto() {
+    if (_manuallyEditedExactKeys.isNotEmpty) return;
 
-    final hasAnyEntered = _selectedDebtors.any((debtor) {
-      final text = _exactControllers[debtor.selectionKey]?.text.trim() ?? '';
-      return text.isNotEmpty;
-    });
-    if (hasAnyEntered) return;
+    final shares = _currentEqualShares();
+    _isProgrammaticExactUpdate = true;
+    try {
+      if (_selectedDebtors.isEmpty || shares.length != _selectedDebtors.length) {
+        for (final debtor in _selectedDebtors) {
+          final controller = _ensureExactController(debtor.selectionKey);
+          _lastSyncedExactValues[debtor.selectionKey] = '';
+          if (controller.text.isNotEmpty) {
+            controller.text = '';
+          }
+        }
+        return;
+      }
 
-    final shares = SplitCalculator.calculateEqualShares(
-      totalAmount: total,
-      debtorCount: _selectedDebtors.length,
-      includePayer: _includePayer,
-    );
-    for (var i = 0; i < _selectedDebtors.length; i++) {
-      final controller = _ensureExactController(_selectedDebtors[i].selectionKey);
-      controller.text = SpanishFormatters.formatEditableAmount(shares[i]);
+      for (var i = 0; i < _selectedDebtors.length; i++) {
+        final key = _selectedDebtors[i].selectionKey;
+        final formatted = SpanishFormatters.formatEditableAmount(shares[i]);
+        final controller = _ensureExactController(key);
+        _lastSyncedExactValues[key] = formatted;
+        if (controller.text != formatted) {
+          controller.text = formatted;
+        }
+      }
+    } finally {
+      _isProgrammaticExactUpdate = false;
     }
   }
 
@@ -279,6 +331,7 @@ class _SplitExpenseSheetState extends State<SplitExpenseSheet> {
         _formError = null;
         _selectedDebtors.add(created);
         _ensureExactController(created.selectionKey);
+        _syncExactAmountsIfAuto();
       });
     }
   }
@@ -929,6 +982,7 @@ class _SplitExpenseSheetState extends State<SplitExpenseSheet> {
           onChanged: (value) => setState(() {
             _includePayer = value;
             _formError = null;
+            _syncExactAmountsIfAuto();
           }),
           title: const Text('Incluirme a mí en el reparto'),
           subtitle: Text(

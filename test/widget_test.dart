@@ -516,4 +516,142 @@ void main() {
     expect(find.textContaining('supera el total'), findsWidgets);
     expect(await expenseRepository.getAllExpenses(), isEmpty);
   });
+
+  testWidgets(
+      'syncs exact split amounts in real time when total or includePayer changes and preserves manual edits',
+      (WidgetTester tester) async {
+    await tester.pumpWidget(
+      CuadraLoApp(
+        contactRepository: contactRepository,
+        expenseRepository: expenseRepository,
+        deviceContactsGateway: _FakeDeviceContactsGateway(),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.text('Nuevo gasto'));
+    await tester.pumpAndSettle();
+
+    final amountField = find.widgetWithText(TextField, 'Importe total');
+    await tester.enterText(
+      find.widgetWithText(TextField, 'Comercio o concepto'),
+      'Cena',
+    );
+    await tester.enterText(amountField, '30,00');
+
+    // Añadir 2 invitados manuales -> con pagador incluido (N+1 = 3), cuota = 10,00 €.
+    for (final name in ['Ana', 'Luis']) {
+      await tester.tap(find.text('+ Añadir por nombre'));
+      await tester.pumpAndSettle();
+      await tester.enterText(find.widgetWithText(TextField, 'Nombre'), name);
+      await tester.tap(find.text('Añadir'));
+      await tester.pumpAndSettle();
+    }
+
+    final sheetListView = find.descendant(
+      of: find.byType(SplitExpenseSheet),
+      matching: find.byType(ListView),
+    );
+    final sheetScrollable = find
+        .descendant(
+          of: sheetListView,
+          matching: find.byType(Scrollable),
+        )
+        .first;
+
+    // Cambiar a la pestaña "Importes exactos" y comprobar valores iniciales (10,00).
+    final exactButton = find.text('Importes exactos');
+    await tester.scrollUntilVisible(
+      exactButton,
+      200,
+      scrollable: sheetScrollable,
+    );
+    await tester.tap(exactButton);
+    await tester.pumpAndSettle();
+
+    await tester.scrollUntilVisible(
+      find.text('Total asignado a deudores'),
+      200,
+      scrollable: sheetScrollable,
+    );
+    await tester.pumpAndSettle();
+
+    List<TextField> exactInputs() {
+      return tester
+          .widgetList<TextField>(find.byType(TextField))
+          .where(
+            (field) =>
+                field.decoration?.labelText == null &&
+                field.decoration?.hintText == '0,00',
+          )
+          .toList();
+    }
+
+    expect(exactInputs().map((f) => f.controller?.text), ['10,00', '10,00']);
+
+    // Subir arriba y cambiar el Importe total a 60,00 € -> debe actualizarse a 20,00 €.
+    await tester.scrollUntilVisible(
+      amountField,
+      -250,
+      scrollable: sheetScrollable,
+    );
+    await tester.enterText(amountField, '60,00');
+    await tester.pumpAndSettle();
+
+    await tester.scrollUntilVisible(
+      find.text('Total asignado a deudores'),
+      250,
+      scrollable: sheetScrollable,
+    );
+    await tester.pumpAndSettle();
+    expect(exactInputs().map((f) => f.controller?.text), ['20,00', '20,00']);
+
+    // Volver a "A partes iguales", desactivar "Incluirme a mí" -> 30,00 € cada uno.
+    await tester.tap(find.text('A partes iguales'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Incluirme a mí en el reparto'));
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.text('Importes exactos'));
+    await tester.pumpAndSettle();
+    await tester.scrollUntilVisible(
+      find.text('Total asignado a deudores'),
+      200,
+      scrollable: sheetScrollable,
+    );
+    await tester.pumpAndSettle();
+    expect(exactInputs().map((f) => f.controller?.text), ['30,00', '30,00']);
+
+    // Editar manualmente el primer deudor a 35,00 € y luego bajar el total a 50,00 €:
+    // debe respetar las ediciones manuales (35,00 y 30,00) y mostrar exceso en vivo.
+    final firstExactField = find
+        .byWidgetPredicate(
+          (widget) =>
+              widget is TextField &&
+              widget.decoration?.labelText == null &&
+              widget.decoration?.hintText == '0,00',
+        )
+        .first;
+    await tester.enterText(firstExactField, '35,00');
+    await tester.pumpAndSettle();
+
+    await tester.scrollUntilVisible(
+      amountField,
+      -250,
+      scrollable: sheetScrollable,
+    );
+    await tester.enterText(amountField, '50,00');
+    await tester.pumpAndSettle();
+
+    await tester.scrollUntilVisible(
+      find.text('Total asignado a deudores'),
+      250,
+      scrollable: sheetScrollable,
+    );
+    await tester.pumpAndSettle();
+
+    expect(exactInputs().map((f) => f.controller?.text), ['35,00', '30,00']);
+    expect(find.text('65,00 €'), findsOneWidget);
+    expect(find.textContaining('supera el total'), findsWidgets);
+  });
 }
