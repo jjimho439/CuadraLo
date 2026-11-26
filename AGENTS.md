@@ -51,9 +51,9 @@ Separación estricta entre el gasto pagado y las divisiones individuales por deu
    - **Vista por Gastos:** Historial cronológico con barra/estado de cobro de cada pago compartido.
 
 ## 5. Hoja de Ruta (Orden de Ejecución)
-- **Hito 1 (Actual):** Estructura limpia del proyecto (Domain / Data / Presentation), modelos, interfaces de repositorio e implementación local con SQLite (`sqflite`) + configuración de notificaciones locales.
-- **Hito 2:** Puente nativo en Swift (`AppIntent` + notificación local con deep link) para probar la captura de Apple Pay en dispositivo físico iOS.
-- **Hito 3:** UI del Modal de Reparto (contactos reales + manuales, división N personas) y Dashboard principal.
+- **Hito 1 (Completado):** Estructura limpia del proyecto (Domain / Data / Presentation), modelos, interfaces de repositorio e implementación local con SQLite (`sqflite`) + configuración de notificaciones locales.
+- **Hito 2 (Completado):** Puente nativo en Swift (`AppIntent` + notificación local con deep link) para probar la captura de Apple Pay en dispositivo físico iOS.
+- **Hito 3 (Actual):** UI del Modal de Reparto (contactos reales + manuales, división N personas) y Dashboard principal.
 - **Hito 4:** Módulo nativo en Kotlin (`NotificationListenerService`) para captura automática en Android.
 - **Fase 2 (Futura):** Adaptador cloud opcional (Supabase), detección automática de recepción de Bizum (notificaciones en Android / Open Banking PSD2 o reenvío de email en iOS) y reclamación rápida por WhatsApp.
 
