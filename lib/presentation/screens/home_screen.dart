@@ -2,19 +2,25 @@ import 'dart:async';
 
 import 'package:material_ui/material_ui.dart';
 
+import '../../data/services/flutter_device_contacts_gateway.dart';
 import '../../data/services/local_notification_service.dart';
 import '../../data/services/native_payment_capture_service.dart';
 import '../../domain/entities/detected_expense_draft.dart';
 import '../../domain/repositories/contact_repository.dart';
 import '../../domain/repositories/expense_repository.dart';
-import '../widgets/detected_expense_sheet.dart';
-import '../widgets/empty_state_view.dart';
+import '../../domain/services/device_contacts_gateway.dart';
+import '../controllers/dashboard_controller.dart';
+import '../utils/formatters.dart';
+import '../widgets/expenses_tab_view.dart';
+import '../widgets/pending_summary_card.dart';
+import '../widgets/people_tab_view.dart';
+import '../widgets/settle_debt_sheet.dart';
+import '../widgets/split_expense_sheet.dart';
 
-/// Pantalla principal base de CuadraLo.
+/// Pantalla principal del Dashboard de CuadraLo.
 ///
-/// Recibe únicamente las interfaces abstractas de repositorio para garantizar
-/// el desacoplamiento total respecto a SQLite, y escucha pagos detectados
-/// desde el puente nativo.
+/// Recibe únicamente las interfaces abstractas de repositorio y servicios para
+/// mantener el desacoplamiento total respecto a SQLite y plugins nativos.
 class HomeScreen extends StatefulWidget {
   const HomeScreen({
     super.key,
@@ -22,24 +28,36 @@ class HomeScreen extends StatefulWidget {
     required this.expenseRepository,
     this.notificationService,
     this.paymentCaptureService,
+    this.deviceContactsGateway,
   });
 
   final ContactRepository contactRepository;
   final ExpenseRepository expenseRepository;
   final LocalNotificationService? notificationService;
   final NativePaymentCaptureService? paymentCaptureService;
+  final DeviceContactsGateway? deviceContactsGateway;
 
   @override
   State<HomeScreen> createState() => _HomeScreenState();
 }
 
 class _HomeScreenState extends State<HomeScreen> {
+  late final DashboardController _controller;
+  late final DeviceContactsGateway _deviceContactsGateway;
   StreamSubscription<DetectedExpenseDraft>? _captureSubscription;
   bool _isShowingSheet = false;
 
   @override
   void initState() {
     super.initState();
+    _controller = DashboardController(
+      contactRepository: widget.contactRepository,
+      expenseRepository: widget.expenseRepository,
+    );
+    _deviceContactsGateway =
+        widget.deviceContactsGateway ?? const FlutterDeviceContactsGateway();
+
+    _controller.load();
     _setupPaymentCapture();
     _requestNotificationPermissionsSilently();
   }
@@ -47,6 +65,7 @@ class _HomeScreenState extends State<HomeScreen> {
   @override
   void dispose() {
     _captureSubscription?.cancel();
+    _controller.dispose();
     super.dispose();
   }
 
@@ -56,13 +75,13 @@ class _HomeScreenState extends State<HomeScreen> {
 
     captureService.initialize();
     _captureSubscription = captureService.onDetectedExpenseOpened.listen(
-      _openDetectedExpenseSheet,
+      (draft) => _openSplitExpenseSheet(draft: draft),
     );
 
     WidgetsBinding.instance.addPostFrameCallback((_) async {
       final initialDraft = await captureService.consumeInitialDetectedExpense();
       if (initialDraft != null && mounted) {
-        await _openDetectedExpenseSheet(initialDraft);
+        await _openSplitExpenseSheet(draft: initialDraft);
       }
     });
   }
@@ -84,76 +103,237 @@ class _HomeScreenState extends State<HomeScreen> {
     final granted = await notificationService.requestPermissions();
     if (!mounted) return;
 
-    ScaffoldMessenger.of(context).showSnackBar(
-      SnackBar(
-        content: Text(
-          granted
-              ? 'Notificaciones activadas para avisarte al detectar pagos.'
-              : 'Activa las notificaciones en Ajustes del iPhone para recibir avisos de Apple Pay.',
-        ),
-      ),
+    _showSnackBar(
+      granted
+          ? 'Notificaciones activadas para avisarte al detectar pagos.'
+          : 'Activa las notificaciones en Ajustes para recibir avisos de pagos.',
     );
   }
 
-  Future<void> _openDetectedExpenseSheet(DetectedExpenseDraft draft) async {
+  Future<void> _openSplitExpenseSheet({DetectedExpenseDraft? draft}) async {
     if (!mounted || _isShowingSheet) return;
     _isShowingSheet = true;
 
     try {
-      final action = await showModalBottomSheet<DetectedExpenseSheetAction>(
-        context: context,
-        isScrollControlled: true,
-        showDragHandle: true,
-        builder: (context) => DetectedExpenseSheet(draft: draft),
+      final outcome = await SplitExpenseSheet.show(
+        context,
+        controller: _controller,
+        deviceContactsGateway: _deviceContactsGateway,
+        draft: draft,
       );
 
-      if (action == DetectedExpenseSheetAction.discard) {
+      if (draft != null &&
+          (outcome == SplitExpenseSheetOutcome.saved ||
+              outcome == SplitExpenseSheetOutcome.discarded)) {
         await widget.paymentCaptureService?.clearPendingExpense(draft.id);
+      }
+
+      if (!mounted) return;
+      if (outcome == SplitExpenseSheetOutcome.saved) {
+        _showSnackBar('Gasto compartido guardado correctamente.');
+      } else if (outcome == SplitExpenseSheetOutcome.discarded) {
+        _showSnackBar('Gasto detectado descartado.');
       }
     } finally {
       _isShowingSheet = false;
     }
   }
 
+  Future<void> _handleSettleAllForPerson(PersonDebtSummary person) async {
+    final count = person.pendingSplits.length;
+    final selection = await SettleDebtSheet.show(
+      context,
+      title: 'Liquidar todo con ${person.contact.displayName}',
+      subtitle:
+          '$count ${count == 1 ? 'gasto pendiente' : 'gastos pendientes'}',
+      amount: person.totalPending,
+    );
+    if (selection == null || !mounted) return;
+
+    await _controller.settleAllForContact(
+      contactId: person.contact.id,
+      paymentMethod: selection.paymentMethod,
+      settledAt: selection.settledAt,
+    );
+    if (!mounted) return;
+
+    _showSnackBar(
+      'Cobro de ${SpanishFormatters.formatCurrency(person.totalPending)} '
+      'a ${person.contact.displayName} registrado por '
+      '${SpanishFormatters.paymentMethodLabel(selection.paymentMethod)}.',
+    );
+  }
+
+  Future<void> _handleSettleSingleSplit({
+    required String contactName,
+    required String merchant,
+    required String splitId,
+    required double amount,
+  }) async {
+    final selection = await SettleDebtSheet.show(
+      context,
+      title: 'Cobrar a $contactName',
+      subtitle: merchant,
+      amount: amount,
+    );
+    if (selection == null || !mounted) return;
+
+    await _controller.settleSplit(
+      splitId: splitId,
+      paymentMethod: selection.paymentMethod,
+      settledAt: selection.settledAt,
+    );
+    if (!mounted) return;
+
+    _showSnackBar(
+      'Deuda de $contactName en $merchant marcada como pagada.',
+    );
+  }
+
+  Future<void> _handleRevertSplit(
+    ExpenseWithSplits expense,
+    SplitWithContact splitItem,
+  ) async {
+    await _controller.revertSplitSettlement(splitItem.split.id);
+    if (!mounted) return;
+    _showSnackBar(
+      'Cobro de ${splitItem.contact.displayName} revertido a pendiente.',
+    );
+  }
+
+  Future<void> _handleDeleteExpense(ExpenseWithSplits item) async {
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (dialogContext) => AlertDialog(
+        title: const Text('Eliminar gasto'),
+        content: Text(
+          '¿Seguro que deseas eliminar "${item.expense.merchant}" '
+          '(${SpanishFormatters.formatCurrency(item.expense.totalAmount)}) '
+          'y todas sus deudas asociadas?',
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(dialogContext).pop(false),
+            child: const Text('Cancelar'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.of(dialogContext).pop(true),
+            child: const Text('Eliminar'),
+          ),
+        ],
+      ),
+    );
+
+    if (confirmed != true || !mounted) return;
+    await _controller.deleteExpense(item.expense.id);
+    if (!mounted) return;
+    _showSnackBar('Gasto eliminado.');
+  }
+
+  void _showSnackBar(String message) {
+    ScaffoldMessenger.of(context)
+      ..hideCurrentSnackBar()
+      ..showSnackBar(SnackBar(content: Text(message)));
+  }
+
   @override
   Widget build(BuildContext context) {
-    return DefaultTabController(
-      length: 2,
-      child: Scaffold(
-        appBar: AppBar(
-          title: const Text('CuadraLo'),
-          actions: [
-            if (widget.notificationService != null)
-              IconButton(
-                tooltip: 'Permisos de notificaciones',
-                icon: const Icon(Icons.notifications_outlined),
-                onPressed: _onNotificationPermissionPressed,
+    return ListenableBuilder(
+      listenable: _controller,
+      builder: (context, _) {
+        return DefaultTabController(
+          length: 2,
+          child: Scaffold(
+            appBar: AppBar(
+              title: const Text('CuadraLo'),
+              actions: [
+                if (widget.notificationService != null)
+                  IconButton(
+                    tooltip: 'Permisos de notificaciones',
+                    icon: const Icon(Icons.notifications_outlined),
+                    onPressed: _onNotificationPermissionPressed,
+                  ),
+              ],
+              bottom: const TabBar(
+                tabs: [
+                  Tab(text: 'Personas'),
+                  Tab(text: 'Gastos'),
+                ],
               ),
-          ],
-          bottom: const TabBar(
-            tabs: [
-              Tab(text: 'Personas'),
-              Tab(text: 'Gastos'),
-            ],
+            ),
+            body: Column(
+              children: [
+                PendingSummaryCard(summary: _controller.summary),
+                if (_controller.isLoading &&
+                    _controller.expenses.isEmpty &&
+                    _controller.peopleDebts.isEmpty)
+                  const Expanded(
+                    child: Center(child: CircularProgressIndicator()),
+                  )
+                else if (_controller.errorMessage != null)
+                  Expanded(
+                    child: Center(
+                      child: Padding(
+                        padding: const EdgeInsets.all(24),
+                        child: Column(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            Text(
+                              _controller.errorMessage!,
+                              textAlign: TextAlign.center,
+                            ),
+                            const SizedBox(height: 12),
+                            FilledButton(
+                              onPressed: _controller.load,
+                              child: const Text('Reintentar'),
+                            ),
+                          ],
+                        ),
+                      ),
+                    ),
+                  )
+                else
+                  Expanded(
+                    child: TabBarView(
+                      children: [
+                        PeopleTabView(
+                          peopleDebts: _controller.peopleDebts,
+                          onRefresh: _controller.load,
+                          onSettleAll: _handleSettleAllForPerson,
+                          onSettleSplit: (person, item) =>
+                              _handleSettleSingleSplit(
+                            contactName: person.contact.displayName,
+                            merchant: item.expense.merchant,
+                            splitId: item.split.id,
+                            amount: item.split.amountOwed,
+                          ),
+                        ),
+                        ExpensesTabView(
+                          expenses: _controller.expenses,
+                          onRefresh: _controller.load,
+                          onSettleSplit: (expense, splitItem) =>
+                              _handleSettleSingleSplit(
+                            contactName: splitItem.contact.displayName,
+                            merchant: expense.expense.merchant,
+                            splitId: splitItem.split.id,
+                            amount: splitItem.split.amountOwed,
+                          ),
+                          onRevertSplit: _handleRevertSplit,
+                          onDeleteExpense: _handleDeleteExpense,
+                        ),
+                      ],
+                    ),
+                  ),
+              ],
+            ),
+            floatingActionButton: FloatingActionButton.extended(
+              onPressed: () => _openSplitExpenseSheet(),
+              icon: const Icon(Icons.add),
+              label: const Text('Nuevo gasto'),
+            ),
           ),
-        ),
-        body: const TabBarView(
-          children: [
-            EmptyStateView(
-              icon: Icons.people_outline,
-              title: 'Sin deudas pendientes',
-              subtitle:
-                  'Aquí verás cuánto te debe cada persona cuando registres gastos compartidos.',
-            ),
-            EmptyStateView(
-              icon: Icons.receipt_long_outlined,
-              title: 'Todavía no hay gastos',
-              subtitle:
-                  'Los pagos que decidas compartir aparecerán ordenados cronológicamente aquí.',
-            ),
-          ],
-        ),
-      ),
+        );
+      },
     );
   }
 }

@@ -4,6 +4,7 @@ import '../../data/services/local_notification_service.dart';
 import '../../data/services/native_payment_capture_service.dart';
 import '../../domain/repositories/contact_repository.dart';
 import '../../domain/repositories/expense_repository.dart';
+import '../../domain/services/device_contacts_gateway.dart';
 import 'screens/home_screen.dart';
 
 /// Raíz de la interfaz de usuario de CuadraLo.
@@ -14,12 +15,14 @@ class CuadraLoApp extends StatelessWidget {
     required this.expenseRepository,
     this.notificationService,
     this.paymentCaptureService,
+    this.deviceContactsGateway,
   });
 
   final ContactRepository contactRepository;
   final ExpenseRepository expenseRepository;
   final LocalNotificationService? notificationService;
   final NativePaymentCaptureService? paymentCaptureService;
+  final DeviceContactsGateway? deviceContactsGateway;
 
   @override
   Widget build(BuildContext context) {
@@ -33,6 +36,7 @@ class CuadraLoApp extends StatelessWidget {
         expenseRepository: expenseRepository,
         notificationService: notificationService,
         paymentCaptureService: paymentCaptureService,
+        deviceContactsGateway: deviceContactsGateway,
       ),
     );
   }
