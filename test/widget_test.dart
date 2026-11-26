@@ -1,30 +1,108 @@
-// This is a basic Flutter widget test.
-//
-// To perform an interaction with a widget in your test, use the WidgetTester
-// utility in the flutter_test package. For example, you can send tap and scroll
-// gestures. You can also use WidgetTester to find child widgets in the widget
-// tree, read text, and verify that the values of widget properties are correct.
-
+import 'package:cuadralo/domain/domain.dart';
+import 'package:cuadralo/presentation/presentation.dart';
 import 'package:flutter_test/flutter_test.dart';
-import 'package:material_ui/material_ui.dart';
 
-import 'package:cuadralo/main.dart';
+class _InMemoryContactRepository implements ContactRepository {
+  @override
+  Future<Contact> createContact(Contact contact) async => contact;
+
+  @override
+  Future<void> deleteContact(String id) async {}
+
+  @override
+  Future<List<Contact>> getAllContacts() async => const [];
+
+  @override
+  Future<Contact?> getContactByDeviceId(String deviceContactId) async => null;
+
+  @override
+  Future<Contact?> getContactById(String id) async => null;
+
+  @override
+  Future<Contact?> getContactByPhoneNumber(String phoneNumber) async => null;
+
+  @override
+  Future<List<Contact>> searchContacts(String query) async => const [];
+
+  @override
+  Future<Contact> updateContact(Contact contact) async => contact;
+}
+
+class _InMemoryExpenseRepository implements ExpenseRepository {
+  @override
+  Future<Expense> createExpenseWithSplits(
+    Expense expense,
+    List<ExpenseSplit> splits,
+  ) async =>
+      expense;
+
+  @override
+  Future<void> deleteExpense(String id) async {}
+
+  @override
+  Future<List<Expense>> getAllExpenses() async => const [];
+
+  @override
+  Future<Expense?> getExpenseById(String id) async => null;
+
+  @override
+  Future<ExpenseSplit?> getSplitById(String splitId) async => null;
+
+  @override
+  Future<List<ExpenseSplit>> getSplitsByContactId(
+    String contactId, {
+    SplitStatus? status,
+  }) async =>
+      const [];
+
+  @override
+  Future<List<ExpenseSplit>> getSplitsByExpenseId(String expenseId) async =>
+      const [];
+
+  @override
+  Future<Map<String, double>> getTotalPendingByContact() async => const {};
+
+  @override
+  Future<ExpenseSplit> revertSplitSettlement(String splitId) =>
+      throw UnimplementedError();
+
+  @override
+  Future<void> settleAllPendingSplitsForContact({
+    required String contactId,
+    required PaymentMethod paymentMethod,
+    DateTime? settledAt,
+  }) async {}
+
+  @override
+  Future<ExpenseSplit> settleSplit({
+    required String splitId,
+    required PaymentMethod paymentMethod,
+    DateTime? settledAt,
+  }) =>
+      throw UnimplementedError();
+
+  @override
+  Future<Expense> updateExpense(Expense expense) async => expense;
+}
 
 void main() {
-  testWidgets('Counter increments smoke test', (WidgetTester tester) async {
-    // Build our app and trigger a frame.
-    await tester.pumpWidget(const MyApp());
+  testWidgets('CuadraLoApp renders Spanish dashboard tabs',
+      (WidgetTester tester) async {
+    await tester.pumpWidget(
+      CuadraLoApp(
+        contactRepository: _InMemoryContactRepository(),
+        expenseRepository: _InMemoryExpenseRepository(),
+      ),
+    );
 
-    // Verify that our counter starts at 0.
-    expect(find.text('0'), findsOneWidget);
-    expect(find.text('1'), findsNothing);
+    expect(find.text('CuadraLo'), findsOneWidget);
+    expect(find.text('Personas'), findsOneWidget);
+    expect(find.text('Gastos'), findsOneWidget);
+    expect(find.text('Sin deudas pendientes'), findsOneWidget);
 
-    // Tap the '+' icon and trigger a frame.
-    await tester.tap(find.byIcon(Icons.add));
-    await tester.pump();
+    await tester.tap(find.text('Gastos'));
+    await tester.pumpAndSettle();
 
-    // Verify that our counter has incremented.
-    expect(find.text('0'), findsNothing);
-    expect(find.text('1'), findsOneWidget);
+    expect(find.text('Todavía no hay gastos'), findsOneWidget);
   });
 }
