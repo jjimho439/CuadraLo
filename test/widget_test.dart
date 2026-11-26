@@ -1,5 +1,7 @@
+import 'package:cuadralo/data/services/native_payment_capture_service.dart';
 import 'package:cuadralo/domain/domain.dart';
 import 'package:cuadralo/presentation/presentation.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 class _InMemoryContactRepository implements ContactRepository {
@@ -104,5 +106,61 @@ void main() {
     await tester.pumpAndSettle();
 
     expect(find.text('Todavía no hay gastos'), findsOneWidget);
+  });
+
+  testWidgets(
+      'HomeScreen opens provisional detected expense sheet and clears on discard',
+      (WidgetTester tester) async {
+    const channel = MethodChannel(NativePaymentCaptureService.channelName);
+    final clearedIds = <String>[];
+
+    TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+        .setMockMethodCallHandler(channel, (call) async {
+      if (call.method ==
+          NativePaymentCaptureService.consumeInitialDetectedExpenseMethod) {
+        return <String, dynamic>{
+          'id': 'draft-cold-1',
+          'merchant': 'Mercadona',
+          'amount': 31.75,
+          'currencyCode': 'EUR',
+          'source': 'apple_pay',
+          'detectedAt': '2026-11-26T18:00:00.000Z',
+        };
+      }
+      if (call.method ==
+          NativePaymentCaptureService.clearPendingExpenseMethod) {
+        final args = call.arguments as Map<dynamic, dynamic>;
+        clearedIds.add(args['id'] as String);
+      }
+      return null;
+    });
+
+    final captureService = NativePaymentCaptureService(channel: channel);
+    addTearDown(() async {
+      await captureService.dispose();
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+          .setMockMethodCallHandler(channel, null);
+    });
+
+    await tester.pumpWidget(
+      CuadraLoApp(
+        contactRepository: _InMemoryContactRepository(),
+        expenseRepository: _InMemoryExpenseRepository(),
+        paymentCaptureService: captureService,
+      ),
+    );
+
+    await tester.pumpAndSettle();
+
+    expect(find.text('Pago detectado'), findsOneWidget);
+    expect(find.text('Mercadona'), findsOneWidget);
+    expect(find.text('31,75 €'), findsOneWidget);
+    expect(find.text('Apple Pay'), findsOneWidget);
+
+    await tester.tap(find.text('Descartar gasto'));
+    await tester.pumpAndSettle();
+
+    expect(find.text('Pago detectado'), findsNothing);
+    expect(clearedIds, ['draft-cold-1']);
   });
 }
