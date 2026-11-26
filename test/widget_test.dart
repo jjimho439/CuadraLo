@@ -1,105 +1,285 @@
-import 'package:cuadralo/data/services/native_payment_capture_service.dart';
+import 'package:cuadralo/data/data.dart';
 import 'package:cuadralo/domain/domain.dart';
 import 'package:cuadralo/presentation/presentation.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:material_ui/material_ui.dart';
 
 class _InMemoryContactRepository implements ContactRepository {
-  @override
-  Future<Contact> createContact(Contact contact) async => contact;
+  final Map<String, Contact> _contacts = <String, Contact>{};
+  int _counter = 0;
 
   @override
-  Future<void> deleteContact(String id) async {}
+  Future<Contact> createContact(Contact contact) async {
+    final id = contact.id.isEmpty ? 'contact-${++_counter}' : contact.id;
+    final persisted = contact.copyWith(id: id);
+    _contacts[id] = persisted;
+    return persisted;
+  }
 
   @override
-  Future<List<Contact>> getAllContacts() async => const [];
+  Future<void> deleteContact(String id) async {
+    _contacts.remove(id);
+  }
 
   @override
-  Future<Contact?> getContactByDeviceId(String deviceContactId) async => null;
+  Future<List<Contact>> getAllContacts() async {
+    final list = _contacts.values.toList()
+      ..sort(
+        (a, b) =>
+            a.displayName.toLowerCase().compareTo(b.displayName.toLowerCase()),
+      );
+    return list;
+  }
 
   @override
-  Future<Contact?> getContactById(String id) async => null;
+  Future<Contact?> getContactByDeviceId(String deviceContactId) async {
+    for (final contact in _contacts.values) {
+      if (contact.deviceContactId == deviceContactId) return contact;
+    }
+    return null;
+  }
 
   @override
-  Future<Contact?> getContactByPhoneNumber(String phoneNumber) async => null;
+  Future<Contact?> getContactById(String id) async => _contacts[id];
 
   @override
-  Future<List<Contact>> searchContacts(String query) async => const [];
+  Future<Contact?> getContactByPhoneNumber(String phoneNumber) async {
+    for (final contact in _contacts.values) {
+      if (contact.phoneNumber == phoneNumber) return contact;
+    }
+    return null;
+  }
 
   @override
-  Future<Contact> updateContact(Contact contact) async => contact;
+  Future<List<Contact>> searchContacts(String query) async {
+    final trimmed = query.trim().toLowerCase();
+    if (trimmed.isEmpty) return getAllContacts();
+    return (await getAllContacts()).where((contact) {
+      return contact.displayName.toLowerCase().contains(trimmed) ||
+          (contact.phoneNumber?.toLowerCase().contains(trimmed) ?? false);
+    }).toList();
+  }
+
+  @override
+  Future<Contact> updateContact(Contact contact) async {
+    _contacts[contact.id] = contact;
+    return contact;
+  }
 }
 
 class _InMemoryExpenseRepository implements ExpenseRepository {
+  final Map<String, Expense> _expenses = <String, Expense>{};
+  final Map<String, ExpenseSplit> _splits = <String, ExpenseSplit>{};
+  int _expenseCounter = 0;
+  int _splitCounter = 0;
+
   @override
   Future<Expense> createExpenseWithSplits(
     Expense expense,
     List<ExpenseSplit> splits,
-  ) async =>
-      expense;
+  ) async {
+    final expenseId =
+        expense.id.isEmpty ? 'expense-${++_expenseCounter}' : expense.id;
+    final normalizedSplits = splits.map((split) {
+      final splitId =
+          split.id.isEmpty ? 'split-${++_splitCounter}' : split.id;
+      return split.copyWith(id: splitId, expenseId: expenseId);
+    }).toList();
+
+    final status = normalizedSplits.isEmpty
+        ? expense.status
+        : _deriveStatus(normalizedSplits);
+    final persisted = expense.copyWith(id: expenseId, status: status);
+    _expenses[expenseId] = persisted;
+    for (final split in normalizedSplits) {
+      _splits[split.id] = split;
+    }
+    return persisted;
+  }
 
   @override
-  Future<void> deleteExpense(String id) async {}
+  Future<void> deleteExpense(String id) async {
+    _expenses.remove(id);
+    _splits.removeWhere((_, split) => split.expenseId == id);
+  }
 
   @override
-  Future<List<Expense>> getAllExpenses() async => const [];
+  Future<List<Expense>> getAllExpenses() async {
+    final list = _expenses.values.toList()
+      ..sort((a, b) => b.paidAt.compareTo(a.paidAt));
+    return list;
+  }
 
   @override
-  Future<Expense?> getExpenseById(String id) async => null;
+  Future<Expense?> getExpenseById(String id) async => _expenses[id];
 
   @override
-  Future<ExpenseSplit?> getSplitById(String splitId) async => null;
+  Future<ExpenseSplit?> getSplitById(String splitId) async => _splits[splitId];
 
   @override
   Future<List<ExpenseSplit>> getSplitsByContactId(
     String contactId, {
     SplitStatus? status,
-  }) async =>
-      const [];
+  }) async {
+    return _splits.values.where((split) {
+      if (split.contactId != contactId) return false;
+      if (status != null && split.status != status) return false;
+      return true;
+    }).toList();
+  }
 
   @override
-  Future<List<ExpenseSplit>> getSplitsByExpenseId(String expenseId) async =>
-      const [];
+  Future<List<ExpenseSplit>> getSplitsByExpenseId(String expenseId) async {
+    return _splits.values
+        .where((split) => split.expenseId == expenseId)
+        .toList();
+  }
 
   @override
-  Future<Map<String, double>> getTotalPendingByContact() async => const {};
+  Future<Map<String, double>> getTotalPendingByContact() async {
+    final totals = <String, double>{};
+    for (final split in _splits.values) {
+      if (split.isPending) {
+        totals[split.contactId] =
+            (totals[split.contactId] ?? 0.0) + split.amountOwed;
+      }
+    }
+    return totals;
+  }
 
   @override
-  Future<ExpenseSplit> revertSplitSettlement(String splitId) =>
-      throw UnimplementedError();
+  Future<ExpenseSplit> revertSplitSettlement(String splitId) async {
+    final current = _splits[splitId]!;
+    final updated = current.copyWith(
+      status: SplitStatus.pending,
+      settledAt: null,
+      paymentMethod: null,
+    );
+    _splits[splitId] = updated;
+    _recalculateExpense(updated.expenseId);
+    return updated;
+  }
 
   @override
   Future<void> settleAllPendingSplitsForContact({
     required String contactId,
     required PaymentMethod paymentMethod,
     DateTime? settledAt,
-  }) async {}
+  }) async {
+    final effectiveDate = settledAt ?? DateTime.now();
+    final affectedExpenses = <String>{};
+    for (final entry in _splits.entries.toList()) {
+      final split = entry.value;
+      if (split.contactId == contactId && split.isPending) {
+        _splits[entry.key] = split.copyWith(
+          status: SplitStatus.paid,
+          paymentMethod: paymentMethod,
+          settledAt: effectiveDate,
+        );
+        affectedExpenses.add(split.expenseId);
+      }
+    }
+    for (final expenseId in affectedExpenses) {
+      _recalculateExpense(expenseId);
+    }
+  }
 
   @override
   Future<ExpenseSplit> settleSplit({
     required String splitId,
     required PaymentMethod paymentMethod,
     DateTime? settledAt,
-  }) =>
-      throw UnimplementedError();
+  }) async {
+    final current = _splits[splitId]!;
+    final updated = current.copyWith(
+      status: SplitStatus.paid,
+      paymentMethod: paymentMethod,
+      settledAt: settledAt ?? DateTime.now(),
+    );
+    _splits[splitId] = updated;
+    _recalculateExpense(updated.expenseId);
+    return updated;
+  }
 
   @override
-  Future<Expense> updateExpense(Expense expense) async => expense;
+  Future<Expense> updateExpense(Expense expense) async {
+    _expenses[expense.id] = expense;
+    return expense;
+  }
+
+  void _recalculateExpense(String expenseId) {
+    final expense = _expenses[expenseId];
+    if (expense == null) return;
+    final splits =
+        _splits.values.where((split) => split.expenseId == expenseId).toList();
+    if (splits.isEmpty) return;
+    _expenses[expenseId] = expense.copyWith(status: _deriveStatus(splits));
+  }
+
+  ExpenseStatus _deriveStatus(List<ExpenseSplit> splits) {
+    final paidCount = splits.where((split) => split.isPaid).length;
+    if (paidCount == 0) return ExpenseStatus.pending;
+    if (paidCount == splits.length) return ExpenseStatus.settled;
+    return ExpenseStatus.partial;
+  }
+}
+
+class _FakeDeviceContactsGateway implements DeviceContactsGateway {
+  _FakeDeviceContactsGateway({
+    this.initialPermission = DeviceContactsPermission.unsupported,
+    this.requestedPermission = DeviceContactsPermission.granted,
+    this.contacts = const [],
+  });
+
+  DeviceContactsPermission initialPermission;
+  final DeviceContactsPermission requestedPermission;
+  final List<DeviceContactCandidate> contacts;
+  int requestCalls = 0;
+
+  @override
+  Future<DeviceContactsPermission> checkPermission() async => initialPermission;
+
+  @override
+  Future<List<DeviceContactCandidate>> fetchContacts() async => contacts;
+
+  @override
+  Future<void> openAppSettings() async {}
+
+  @override
+  Future<DeviceContactsPermission> requestPermission() async {
+    requestCalls++;
+    initialPermission = requestedPermission;
+    return requestedPermission;
+  }
 }
 
 void main() {
-  testWidgets('CuadraLoApp renders Spanish dashboard tabs',
+  late ContactRepository contactRepository;
+  late ExpenseRepository expenseRepository;
+
+  setUp(() {
+    contactRepository = _InMemoryContactRepository();
+    expenseRepository = _InMemoryExpenseRepository();
+  });
+
+  testWidgets('CuadraLoApp renders Spanish dashboard summary, tabs and FAB',
       (WidgetTester tester) async {
     await tester.pumpWidget(
       CuadraLoApp(
-        contactRepository: _InMemoryContactRepository(),
-        expenseRepository: _InMemoryExpenseRepository(),
+        contactRepository: contactRepository,
+        expenseRepository: expenseRepository,
+        deviceContactsGateway: _FakeDeviceContactsGateway(),
       ),
     );
+    await tester.pumpAndSettle();
 
     expect(find.text('CuadraLo'), findsOneWidget);
+    expect(find.text('Total pendiente de cobro'), findsOneWidget);
+    expect(find.text('0,00 €'), findsOneWidget);
     expect(find.text('Personas'), findsOneWidget);
     expect(find.text('Gastos'), findsOneWidget);
+    expect(find.text('Nuevo gasto'), findsOneWidget);
     expect(find.text('Sin deudas pendientes'), findsOneWidget);
 
     await tester.tap(find.text('Gastos'));
@@ -109,7 +289,7 @@ void main() {
   });
 
   testWidgets(
-      'HomeScreen opens provisional detected expense sheet and clears on discard',
+      'HomeScreen opens SplitExpenseSheet for detected draft and clears on discard',
       (WidgetTester tester) async {
     const channel = MethodChannel(NativePaymentCaptureService.channelName);
     final clearedIds = <String>[];
@@ -144,17 +324,17 @@ void main() {
 
     await tester.pumpWidget(
       CuadraLoApp(
-        contactRepository: _InMemoryContactRepository(),
-        expenseRepository: _InMemoryExpenseRepository(),
+        contactRepository: contactRepository,
+        expenseRepository: expenseRepository,
         paymentCaptureService: captureService,
+        deviceContactsGateway: _FakeDeviceContactsGateway(),
       ),
     );
-
     await tester.pumpAndSettle();
 
     expect(find.text('Pago detectado'), findsOneWidget);
     expect(find.text('Mercadona'), findsOneWidget);
-    expect(find.text('31,75 €'), findsOneWidget);
+    expect(find.text('31,75'), findsOneWidget);
     expect(find.text('Apple Pay'), findsOneWidget);
 
     await tester.tap(find.text('Descartar gasto'));
@@ -162,5 +342,178 @@ void main() {
 
     expect(find.text('Pago detectado'), findsNothing);
     expect(clearedIds, ['draft-cold-1']);
+    expect(await expenseRepository.getAllExpenses(), isEmpty);
+  });
+
+  testWidgets(
+      'creates manual shared expense, splits equally with payer and settles debt',
+      (WidgetTester tester) async {
+    final contactsGateway = _FakeDeviceContactsGateway(
+      initialPermission: DeviceContactsPermission.denied,
+      requestedPermission: DeviceContactsPermission.granted,
+      contacts: const [
+        DeviceContactCandidate(
+          deviceContactId: 'dev-1',
+          displayName: 'Ana López',
+          phoneNumber: '+34600111222',
+        ),
+      ],
+    );
+
+    await tester.pumpWidget(
+      CuadraLoApp(
+        contactRepository: contactRepository,
+        expenseRepository: expenseRepository,
+        deviceContactsGateway: contactsGateway,
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    // Abrir modal manual desde el FAB.
+    await tester.tap(find.text('Nuevo gasto'));
+    await tester.pumpAndSettle();
+
+    expect(find.text('Nuevo gasto compartido'), findsOneWidget);
+    expect(find.text('Manual'), findsOneWidget);
+
+    // Rellenar comercio e importe.
+    await tester.enterText(
+      find.widgetWithText(TextField, 'Comercio o concepto'),
+      'Pizzería Roma',
+    );
+    await tester.enterText(
+      find.widgetWithText(TextField, 'Importe total'),
+      '30,00',
+    );
+    await tester.pumpAndSettle();
+
+    // Conceder permiso de contactos en runtime y seleccionar a Ana López.
+    await tester.tap(find.text('Permitir'));
+    await tester.pumpAndSettle();
+    expect(contactsGateway.requestCalls, 1);
+    expect(find.text('Ana López'), findsOneWidget);
+
+    await tester.tap(find.text('Ana López'));
+    await tester.pumpAndSettle();
+
+    // Añadir además un invitado manual por nombre.
+    await tester.tap(find.text('+ Añadir por nombre'));
+    await tester.pumpAndSettle();
+    await tester.enterText(
+      find.widgetWithText(TextField, 'Nombre'),
+      'Carlos Invitado',
+    );
+    await tester.tap(find.text('Añadir'));
+    await tester.pumpAndSettle();
+
+    // Con 30,00 € y 2 deudores + pagador (N+1 = 3), cada deudor debe 10,00 €.
+    await tester.tap(find.text('Guardar gasto compartido'));
+    await tester.pumpAndSettle();
+
+    // Verificar persistencia y visualización en dashboard.
+    final expenses = await expenseRepository.getAllExpenses();
+    expect(expenses, hasLength(1));
+    expect(expenses.first.source, ExpenseSource.manual);
+    expect(expenses.first.merchant, 'Pizzería Roma');
+
+    final splits =
+        await expenseRepository.getSplitsByExpenseId(expenses.first.id);
+    expect(splits, hasLength(2));
+    expect(splits.every((s) => (s.amountOwed - 10.0).abs() < 0.01), isTrue);
+
+    expect(find.text('20,00 €'), findsOneWidget);
+    expect(find.text('Ana López'), findsOneWidget);
+    expect(find.text('Carlos Invitado'), findsOneWidget);
+
+    // Liquidar la deuda de Ana desde la pestaña Personas.
+    await tester.tap(find.text('Ana López'));
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.text('Cobrar'));
+    await tester.pumpAndSettle();
+
+    expect(find.text('Método de cobro'), findsOneWidget);
+    await tester.tap(find.text('Efectivo'));
+    await tester.tap(find.text('Confirmar cobro'));
+    await tester.pumpAndSettle();
+
+    // Total pendiente debe bajar a 10,00 €.
+    expect(find.text('10,00 €'), findsWidgets);
+
+    // Cambiar a la pestaña Gastos y verificar progreso "1 de 2 han pagado".
+    await tester.tap(find.text('Gastos'));
+    await tester.pumpAndSettle();
+
+    expect(find.text('Pizzería Roma'), findsOneWidget);
+    expect(find.text('1 de 2 han pagado'), findsOneWidget);
+    expect(find.text('Parcial'), findsOneWidget);
+  });
+
+  testWidgets('validates exact split mode does not exceed total amount',
+      (WidgetTester tester) async {
+    await tester.pumpWidget(
+      CuadraLoApp(
+        contactRepository: contactRepository,
+        expenseRepository: expenseRepository,
+        deviceContactsGateway: _FakeDeviceContactsGateway(),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.text('Nuevo gasto'));
+    await tester.pumpAndSettle();
+
+    await tester.enterText(
+      find.widgetWithText(TextField, 'Comercio o concepto'),
+      'Cine',
+    );
+    await tester.enterText(
+      find.widgetWithText(TextField, 'Importe total'),
+      '20,00',
+    );
+
+    await tester.tap(find.text('+ Añadir por nombre'));
+    await tester.pumpAndSettle();
+    await tester.enterText(
+      find.widgetWithText(TextField, 'Nombre'),
+      'Lucía',
+    );
+    await tester.tap(find.text('Añadir'));
+    await tester.pumpAndSettle();
+
+    final sheetListView = find.descendant(
+      of: find.byType(SplitExpenseSheet),
+      matching: find.byType(ListView),
+    );
+    final sheetScrollable = find
+        .descendant(
+          of: sheetListView,
+          matching: find.byType(Scrollable),
+        )
+        .first;
+
+    final exactButton = find.text('Importes exactos');
+    await tester.scrollUntilVisible(
+      exactButton,
+      200,
+      scrollable: sheetScrollable,
+    );
+    await tester.tap(exactButton);
+    await tester.pumpAndSettle();
+
+    final exactField = find.byType(TextField).last;
+    await tester.scrollUntilVisible(
+      exactField,
+      200,
+      scrollable: sheetScrollable,
+    );
+    await tester.enterText(exactField, '25,00');
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.text('Guardar gasto compartido'));
+    await tester.pumpAndSettle();
+
+    expect(find.textContaining('supera el total'), findsWidgets);
+    expect(await expenseRepository.getAllExpenses(), isEmpty);
   });
 }
