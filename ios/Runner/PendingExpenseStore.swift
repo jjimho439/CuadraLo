@@ -159,25 +159,60 @@ enum DetectedAmountParser {
 final class PendingExpenseStore {
   static let shared = PendingExpenseStore()
 
+  static let defaultExpirationInterval: TimeInterval = 48 * 60 * 60
+  static let defaultDeduplicationWindow: TimeInterval = 3 * 60
+
   private static let storageKey = "com.cuadralo.pending_detected_expenses"
   private let userDefaults: UserDefaults
   private let expirationInterval: TimeInterval
+  private let deduplicationWindow: TimeInterval
   private let queue = DispatchQueue(label: "com.cuadralo.pending_expense_store")
 
   init(
     userDefaults: UserDefaults = .standard,
-    expirationInterval: TimeInterval = 48 * 60 * 60
+    expirationInterval: TimeInterval = PendingExpenseStore.defaultExpirationInterval,
+    deduplicationWindow: TimeInterval = PendingExpenseStore.defaultDeduplicationWindow
   ) {
     self.userDefaults = userDefaults
     self.expirationInterval = expirationInterval
+    self.deduplicationWindow = deduplicationWindow
   }
 
-  func save(_ expense: PendingDetectedExpense, now: Date = Date()) {
+  /// Guarda un borrador detectado aplicando deduplicación inteligente de 3 minutos.
+  ///
+  /// Si existe otro borrador activo en los últimos `deduplicationWindow` segundos con
+  /// el mismo comercio (case-insensitive y trimmed) o el mismo importe exacto, actualiza
+  /// ese borrador manteniendo su `id` y renovando `detectedAt` en lugar de duplicarlo.
+  @discardableResult
+  func save(_ expense: PendingDetectedExpense, now: Date = Date()) -> PendingDetectedExpense {
     queue.sync {
       var items = loadUnexpiredLocked(now: now)
-      items.removeAll { $0.id == expense.id }
+
+      if let sameIdIndex = items.firstIndex(where: { $0.id == expense.id }) {
+        items[sameIdIndex] = expense
+        persistLocked(items)
+        return expense
+      }
+
+      if let duplicateIndex = findRecentDuplicateIndex(for: expense, in: items, now: now) {
+        let existing = items[duplicateIndex]
+        let trimmedMerchant = expense.merchant.trimmingCharacters(in: .whitespacesAndNewlines)
+        let merged = PendingDetectedExpense(
+          id: existing.id,
+          merchant: trimmedMerchant.isEmpty ? existing.merchant : trimmedMerchant,
+          amount: expense.amount,
+          currencyCode: expense.currencyCode,
+          source: expense.source,
+          detectedAt: now
+        )
+        items[duplicateIndex] = merged
+        persistLocked(items)
+        return merged
+      }
+
       items.append(expense)
       persistLocked(items)
+      return expense
     }
   }
 
@@ -188,9 +223,12 @@ final class PendingExpenseStore {
     }
   }
 
+  /// Devuelve los borradores vigentes ordenados del más reciente al más antiguo.
   func allExpenses(now: Date = Date()) -> [PendingDetectedExpense] {
     queue.sync {
-      loadUnexpiredLocked(now: now)
+      loadUnexpiredLocked(now: now).sorted { lhs, rhs in
+        (lhs.detectedAtDate ?? .distantPast) > (rhs.detectedAtDate ?? .distantPast)
+      }
     }
   }
 
@@ -227,6 +265,44 @@ final class PendingExpenseStore {
     }
 
     return valid
+  }
+
+  private func findRecentDuplicateIndex(
+    for incoming: PendingDetectedExpense,
+    in items: [PendingDetectedExpense],
+    now: Date
+  ) -> Int? {
+    let incomingMerchant = Self.normalizedMerchant(incoming.merchant)
+
+    var bestIndex: Int?
+    var bestDate: Date = .distantPast
+
+    for (index, existing) in items.enumerated() {
+      guard let existingDate = existing.detectedAtDate else { continue }
+      let elapsed = now.timeIntervalSince(existingDate)
+      guard elapsed >= 0, elapsed <= deduplicationWindow else { continue }
+
+      let existingMerchant = Self.normalizedMerchant(existing.merchant)
+      let sameMerchant = !incomingMerchant.isEmpty && existingMerchant == incomingMerchant
+      let sameExactAmount =
+        Self.amountsMatchExactly(existing.amount, incoming.amount)
+        && existing.currencyCode.caseInsensitiveCompare(incoming.currencyCode) == .orderedSame
+
+      if (sameMerchant || sameExactAmount) && existingDate >= bestDate {
+        bestDate = existingDate
+        bestIndex = index
+      }
+    }
+
+    return bestIndex
+  }
+
+  private static func normalizedMerchant(_ merchant: String) -> String {
+    merchant.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+  }
+
+  private static func amountsMatchExactly(_ lhs: Double, _ rhs: Double) -> Bool {
+    abs(lhs - rhs) < 0.000001
   }
 
   private func persistLocked(_ items: [PendingDetectedExpense]) {

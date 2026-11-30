@@ -57,8 +57,8 @@ struct RecordDetectedExpenseIntent: AppIntent {
       source: "apple_pay"
     )
 
-    PendingExpenseStore.shared.save(pendingExpense)
-    try await DetectedExpenseNotificationManager.shared.scheduleNotification(for: pendingExpense)
+    let persistedExpense = PendingExpenseStore.shared.save(pendingExpense)
+    try await DetectedExpenseNotificationManager.shared.scheduleNotification(for: persistedExpense)
 
     return .result()
   }

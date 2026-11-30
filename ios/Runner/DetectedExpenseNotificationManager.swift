@@ -42,10 +42,9 @@ final class DetectedExpenseNotificationManager {
     center.setNotificationCategories(updatedCategories)
   }
 
-  /// Programa una notificación local interactiva inmediata con los datos del pago.
-  func scheduleNotification(for expense: PendingDetectedExpense) async throws {
-    await registerCategoriesAsync()
-
+  /// Construye la solicitud de notificación usando el `id` del borrador como
+  /// `identifier` para sobrescribir la notificación previa en caso de reintento.
+  func makeNotificationRequest(for expense: PendingDetectedExpense) -> UNNotificationRequest {
     let formattedAmount = Self.formatAmount(
       expense.amount,
       currencyCode: expense.currencyCode
@@ -64,13 +63,32 @@ final class DetectedExpenseNotificationManager {
       Self.deepLinkUserInfoKey: deepLink,
     ]
 
-    let request = UNNotificationRequest(
-      identifier: "cuadralo.detected.\(expense.id)",
+    return UNNotificationRequest(
+      identifier: expense.id,
       content: content,
       trigger: nil
     )
+  }
 
+  /// Programa una notificación local interactiva inmediata con los datos del pago.
+  func scheduleNotification(for expense: PendingDetectedExpense) async throws {
+    await registerCategoriesAsync()
+
+    let request = makeNotificationRequest(for: expense)
     try await center.add(request)
+  }
+
+  /// Elimina del centro de notificaciones la notificación asociada a un borrador.
+  func removeNotification(for expenseId: String) {
+    center.removePendingNotificationRequests(withIdentifiers: [expenseId])
+    center.removeDeliveredNotifications(withIdentifiers: [expenseId])
+  }
+
+  /// Elimina del centro de notificaciones las notificaciones asociadas a varios borradores.
+  func removeNotifications(for expenseIds: [String]) {
+    guard !expenseIds.isEmpty else { return }
+    center.removePendingNotificationRequests(withIdentifiers: expenseIds)
+    center.removeDeliveredNotifications(withIdentifiers: expenseIds)
   }
 
   private func buildCategory() -> UNNotificationCategory {
