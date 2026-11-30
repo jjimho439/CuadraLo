@@ -46,6 +46,25 @@ abstract final class SpanishFormatters {
     return '${formatDate(local)} · $hour:$minute';
   }
 
+  /// Formatea el tiempo transcurrido en español (p. ej. `Hace 5 min`, `Hace 2 h`, `Hace 1 día`).
+  static String formatRelativeTime(DateTime date, {DateTime? now}) {
+    final reference = (now ?? DateTime.now()).toLocal();
+    final local = date.toLocal();
+    final diff = reference.difference(local);
+
+    if (diff.isNegative || diff.inSeconds < 60) {
+      return 'Hace un momento';
+    }
+    if (diff.inMinutes < 60) {
+      return 'Hace ${diff.inMinutes} min';
+    }
+    if (diff.inHours < 24) {
+      return 'Hace ${diff.inHours} h';
+    }
+    final days = diff.inDays;
+    return days == 1 ? 'Hace 1 día' : 'Hace $days días';
+  }
+
   /// Devuelve las iniciales (1 o 2 letras) de un nombre para avatares.
   static String initials(String name) {
     final parts = name

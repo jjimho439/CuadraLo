@@ -11,6 +11,7 @@ import '../../domain/repositories/expense_repository.dart';
 import '../../domain/services/device_contacts_gateway.dart';
 import '../controllers/dashboard_controller.dart';
 import '../utils/formatters.dart';
+import '../widgets/detected_expenses_inbox_sheet.dart';
 import '../widgets/expenses_tab_view.dart';
 import '../widgets/pending_summary_card.dart';
 import '../widgets/people_tab_view.dart';
@@ -41,15 +42,17 @@ class HomeScreen extends StatefulWidget {
   State<HomeScreen> createState() => _HomeScreenState();
 }
 
-class _HomeScreenState extends State<HomeScreen> {
+class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
   late final DashboardController _controller;
   late final DeviceContactsGateway _deviceContactsGateway;
   StreamSubscription<DetectedExpenseDraft>? _captureSubscription;
+  List<DetectedExpenseDraft> _pendingDrafts = const [];
   bool _isShowingSheet = false;
 
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addObserver(this);
     _controller = DashboardController(
       contactRepository: widget.contactRepository,
       expenseRepository: widget.expenseRepository,
@@ -64,9 +67,17 @@ class _HomeScreenState extends State<HomeScreen> {
 
   @override
   void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
     _captureSubscription?.cancel();
     _controller.dispose();
     super.dispose();
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.resumed) {
+      unawaited(_refreshPendingDrafts());
+    }
   }
 
   void _setupPaymentCapture() {
@@ -75,15 +86,37 @@ class _HomeScreenState extends State<HomeScreen> {
 
     captureService.initialize();
     _captureSubscription = captureService.onDetectedExpenseOpened.listen(
-      (draft) => _openSplitExpenseSheet(draft: draft),
+      (draft) async {
+        await _refreshPendingDrafts();
+        await _openSplitExpenseSheet(draft: draft);
+      },
     );
 
     WidgetsBinding.instance.addPostFrameCallback((_) async {
+      await _refreshPendingDrafts();
       final initialDraft = await captureService.consumeInitialDetectedExpense();
       if (initialDraft != null && mounted) {
         await _openSplitExpenseSheet(draft: initialDraft);
       }
     });
+  }
+
+  Future<void> _refreshPendingDrafts() async {
+    final captureService = widget.paymentCaptureService;
+    if (captureService == null) return;
+
+    final pending = await captureService.getPendingExpenses();
+    if (!mounted) return;
+    setState(() {
+      _pendingDrafts = pending;
+    });
+  }
+
+  Future<void> _refreshDashboardAndPending() async {
+    await Future.wait([
+      _controller.load(),
+      _refreshPendingDrafts(),
+    ]);
   }
 
   Future<void> _requestNotificationPermissionsSilently() async {
@@ -126,6 +159,7 @@ class _HomeScreenState extends State<HomeScreen> {
           (outcome == SplitExpenseSheetOutcome.saved ||
               outcome == SplitExpenseSheetOutcome.discarded)) {
         await widget.paymentCaptureService?.clearPendingExpense(draft.id);
+        await _refreshPendingDrafts();
       }
 
       if (!mounted) return;
@@ -136,6 +170,36 @@ class _HomeScreenState extends State<HomeScreen> {
       }
     } finally {
       _isShowingSheet = false;
+    }
+  }
+
+  Future<void> _openDetectedExpensesInbox() async {
+    if (!mounted || _isShowingSheet) return;
+    _isShowingSheet = true;
+
+    DetectedExpenseDraft? draftToSplit;
+    try {
+      await _refreshPendingDrafts();
+      if (!mounted) return;
+
+      draftToSplit = await DetectedExpensesInboxSheet.show(
+        context,
+        initialDrafts: _pendingDrafts,
+        onDiscardDraft: (draft) async {
+          await widget.paymentCaptureService?.clearPendingExpense(draft.id);
+          await _refreshPendingDrafts();
+        },
+        onClearAll: () async {
+          await widget.paymentCaptureService?.clearAllPendingExpenses();
+          await _refreshPendingDrafts();
+        },
+      );
+    } finally {
+      _isShowingSheet = false;
+    }
+
+    if (draftToSplit != null && mounted) {
+      await _openSplitExpenseSheet(draft: draftToSplit);
     }
   }
 
@@ -247,6 +311,16 @@ class _HomeScreenState extends State<HomeScreen> {
             appBar: AppBar(
               title: const Text('CuadraLo'),
               actions: [
+                if (widget.paymentCaptureService != null)
+                  IconButton(
+                    tooltip: 'Pagos detectados',
+                    icon: Badge.count(
+                      count: _pendingDrafts.length,
+                      isLabelVisible: _pendingDrafts.isNotEmpty,
+                      child: const Icon(Icons.inbox_outlined),
+                    ),
+                    onPressed: _openDetectedExpensesInbox,
+                  ),
                 if (widget.notificationService != null)
                   IconButton(
                     tooltip: 'Permisos de notificaciones',
@@ -298,7 +372,7 @@ class _HomeScreenState extends State<HomeScreen> {
                       children: [
                         PeopleTabView(
                           peopleDebts: _controller.peopleDebts,
-                          onRefresh: _controller.load,
+                          onRefresh: _refreshDashboardAndPending,
                           onSettleAll: _handleSettleAllForPerson,
                           onSettleSplit: (person, item) =>
                               _handleSettleSingleSplit(
@@ -310,7 +384,7 @@ class _HomeScreenState extends State<HomeScreen> {
                         ),
                         ExpensesTabView(
                           expenses: _controller.expenses,
-                          onRefresh: _controller.load,
+                          onRefresh: _refreshDashboardAndPending,
                           onSettleSplit: (expense, splitItem) =>
                               _handleSettleSingleSplit(
                             contactName: splitItem.contact.displayName,
