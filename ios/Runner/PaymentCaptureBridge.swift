@@ -79,8 +79,8 @@ final class PaymentCaptureBridge {
         currencyCode: parsed.currencyCode,
         source: source
       )
-      PendingExpenseStore.shared.save(draft)
-      deliver(expense: draft)
+      let persisted = PendingExpenseStore.shared.save(draft)
+      deliver(expense: persisted)
       return true
     }
 
@@ -98,14 +98,22 @@ final class PaymentCaptureBridge {
     case "clearPendingExpense":
       if let args = call.arguments as? [String: Any], let id = args["id"] as? String {
         PendingExpenseStore.shared.remove(id: id)
+        DetectedExpenseNotificationManager.shared.removeNotification(for: id)
       } else if let id = call.arguments as? String {
         PendingExpenseStore.shared.remove(id: id)
+        DetectedExpenseNotificationManager.shared.removeNotification(for: id)
       }
       result(nil)
 
     case "getPendingExpenses":
       let list = PendingExpenseStore.shared.allExpenses().map { $0.toDictionary() }
       result(list)
+
+    case "clearAllPendingExpenses":
+      let ids = PendingExpenseStore.shared.allExpenses().map(\.id)
+      PendingExpenseStore.shared.removeAll()
+      DetectedExpenseNotificationManager.shared.removeNotifications(for: ids)
+      result(nil)
 
     default:
       result(FlutterMethodNotImplemented)

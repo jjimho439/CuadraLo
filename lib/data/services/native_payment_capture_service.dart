@@ -17,6 +17,8 @@ class NativePaymentCaptureService {
   static const String consumeInitialDetectedExpenseMethod =
       'consumeInitialDetectedExpense';
   static const String clearPendingExpenseMethod = 'clearPendingExpense';
+  static const String getPendingExpensesMethod = 'getPendingExpenses';
+  static const String clearAllPendingExpensesMethod = 'clearAllPendingExpenses';
 
   final MethodChannel _channel;
   final StreamController<DetectedExpenseDraft> _controller =
@@ -50,6 +52,31 @@ class NativePaymentCaptureService {
     }
   }
 
+  /// Devuelve los borradores de pagos detectados vigentes (últimas 48 horas),
+  /// ordenados del más reciente al más antiguo.
+  Future<List<DetectedExpenseDraft>> getPendingExpenses() async {
+    try {
+      final rawList = await _channel.invokeMethod<dynamic>(
+        getPendingExpensesMethod,
+      );
+      if (rawList is! List) return const [];
+
+      final drafts = <DetectedExpenseDraft>[];
+      for (final item in rawList) {
+        final draft = parseDraft(item);
+        if (draft != null) {
+          drafts.add(draft);
+        }
+      }
+      drafts.sort((a, b) => b.detectedAt.compareTo(a.detectedAt));
+      return drafts;
+    } on MissingPluginException {
+      return const [];
+    } on PlatformException {
+      return const [];
+    }
+  }
+
   /// Elimina un borrador temporal del almacén nativo una vez confirmado o descartado.
   Future<void> clearPendingExpense(String id) async {
     try {
@@ -61,6 +88,17 @@ class NativePaymentCaptureService {
       // Plataforma sin canal nativo implementado todavía (p. ej. tests o desktop).
     } on PlatformException {
       // No bloquear la UI si el almacén nativo ya eliminó el borrador.
+    }
+  }
+
+  /// Elimina todos los borradores temporales pendientes del almacén nativo.
+  Future<void> clearAllPendingExpenses() async {
+    try {
+      await _channel.invokeMethod<void>(clearAllPendingExpensesMethod);
+    } on MissingPluginException {
+      // Plataforma sin canal nativo implementado todavía (p. ej. tests o desktop).
+    } on PlatformException {
+      // No bloquear la UI si el almacén nativo ya estaba vacío.
     }
   }
 
