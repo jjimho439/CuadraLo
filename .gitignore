@@ -6,7 +6,6 @@
 *.swp
 .buildlog/
 .history
-AGENTS.md
 
 # Flutter repo-specific
 /bin/cache/
