@@ -119,6 +119,82 @@ void main() {
       });
     });
 
+    test('getPendingExpenses parses valid items sorted from newest to oldest',
+        () async {
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+          .setMockMethodCallHandler(channel, (call) async {
+        recordedCalls.add(call);
+        if (call.method ==
+            NativePaymentCaptureService.getPendingExpensesMethod) {
+          return <dynamic>[
+            <String, dynamic>{
+              'id': 'draft-old',
+              'merchant': 'Panadería',
+              'amount': 4.2,
+              'currencyCode': 'EUR',
+              'source': 'apple_pay',
+              'detectedAt': '2026-11-30T10:00:00.000Z',
+            },
+            <String, dynamic>{
+              'id': '',
+              'merchant': 'Inválido',
+              'amount': 10.0,
+            },
+            <String, dynamic>{
+              'id': 'draft-newest',
+              'merchant': 'Mercadona',
+              'amount': 32.8,
+              'currencyCode': 'EUR',
+              'source': 'apple_pay',
+              'detectedAt': '2026-11-30T15:30:00.000Z',
+            },
+            <String, dynamic>{
+              'id': 'draft-middle',
+              'merchant': 'Cafetería',
+              'amount': 6.5,
+              'currencyCode': 'EUR',
+              'source': 'android_notification',
+              'detectedAt': '2026-11-30T12:15:00.000Z',
+            },
+          ];
+        }
+        return null;
+      });
+
+      final drafts = await service.getPendingExpenses();
+
+      expect(recordedCalls.single.method, 'getPendingExpenses');
+      expect(
+        drafts.map((d) => d.id).toList(),
+        ['draft-newest', 'draft-middle', 'draft-old'],
+      );
+      expect(drafts.first.merchant, 'Mercadona');
+      expect(drafts[1].source, ExpenseSource.androidNotification);
+    });
+
+    test('getPendingExpenses returns empty list when channel is missing',
+        () async {
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+          .setMockMethodCallHandler(channel, null);
+
+      final drafts = await service.getPendingExpenses();
+
+      expect(drafts, isEmpty);
+    });
+
+    test('clearAllPendingExpenses invokes native method safely', () async {
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+          .setMockMethodCallHandler(channel, (call) async {
+        recordedCalls.add(call);
+        return null;
+      });
+
+      await service.clearAllPendingExpenses();
+
+      expect(recordedCalls, hasLength(1));
+      expect(recordedCalls.single.method, 'clearAllPendingExpenses');
+    });
+
     test('parseDraft ignores invalid payloads and normalizes fallback values',
         () {
       expect(NativePaymentCaptureService.parseDraft(null), isNull);

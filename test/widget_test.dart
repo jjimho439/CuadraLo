@@ -654,4 +654,262 @@ void main() {
     expect(find.text('65,00 €'), findsOneWidget);
     expect(find.textContaining('supera el total'), findsWidgets);
   });
+
+  test('SpanishFormatters.formatRelativeTime formats Spanish elapsed labels',
+      () {
+    final now = DateTime(2026, 11, 30, 18, 0);
+    expect(
+      SpanishFormatters.formatRelativeTime(
+        now.subtract(const Duration(seconds: 20)),
+        now: now,
+      ),
+      'Hace un momento',
+    );
+    expect(
+      SpanishFormatters.formatRelativeTime(
+        now.subtract(const Duration(minutes: 12)),
+        now: now,
+      ),
+      'Hace 12 min',
+    );
+    expect(
+      SpanishFormatters.formatRelativeTime(
+        now.subtract(const Duration(hours: 3)),
+        now: now,
+      ),
+      'Hace 3 h',
+    );
+    expect(
+      SpanishFormatters.formatRelativeTime(
+        now.subtract(const Duration(hours: 26)),
+        now: now,
+      ),
+      'Hace 1 día',
+    );
+    expect(
+      SpanishFormatters.formatRelativeTime(
+        now.subtract(const Duration(hours: 48)),
+        now: now,
+      ),
+      'Hace 2 días',
+    );
+  });
+
+  testWidgets(
+      'HomeScreen shows detected inbox badge, opens prefilled split sheet and removes draft on save',
+      (WidgetTester tester) async {
+    const channel = MethodChannel(NativePaymentCaptureService.channelName);
+    final now = DateTime.now();
+    final pendingPayloads = <Map<String, dynamic>>[
+      <String, dynamic>{
+        'id': 'inbox-1',
+        'merchant': 'Mercadona',
+        'amount': 30.0,
+        'currencyCode': 'EUR',
+        'source': 'apple_pay',
+        'detectedAt': now.subtract(const Duration(minutes: 10)).toIso8601String(),
+      },
+      <String, dynamic>{
+        'id': 'inbox-2',
+        'merchant': 'Cafetería Sol',
+        'amount': 6.5,
+        'currencyCode': 'EUR',
+        'source': 'apple_pay',
+        'detectedAt': now.subtract(const Duration(hours: 2)).toIso8601String(),
+      },
+    ];
+    final clearedIds = <String>[];
+
+    TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+        .setMockMethodCallHandler(channel, (call) async {
+      switch (call.method) {
+        case NativePaymentCaptureService.getPendingExpensesMethod:
+          return List<Map<String, dynamic>>.from(pendingPayloads);
+        case NativePaymentCaptureService.clearPendingExpenseMethod:
+          final args = call.arguments as Map<dynamic, dynamic>;
+          final id = args['id'] as String;
+          clearedIds.add(id);
+          pendingPayloads.removeWhere((item) => item['id'] == id);
+          return null;
+        case NativePaymentCaptureService.clearAllPendingExpensesMethod:
+          pendingPayloads.clear();
+          return null;
+        default:
+          return null;
+      }
+    });
+
+    final captureService = NativePaymentCaptureService(channel: channel);
+    addTearDown(() async {
+      await captureService.dispose();
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+          .setMockMethodCallHandler(channel, null);
+    });
+
+    await tester.pumpWidget(
+      CuadraLoApp(
+        contactRepository: contactRepository,
+        expenseRepository: expenseRepository,
+        paymentCaptureService: captureService,
+        deviceContactsGateway: _FakeDeviceContactsGateway(),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    final inboxButton = find.byTooltip('Pagos detectados');
+    expect(inboxButton, findsOneWidget);
+    expect(
+      find.descendant(of: inboxButton, matching: find.text('2')),
+      findsOneWidget,
+    );
+
+    // Abrir la Bandeja de Pagos Detectados.
+    await tester.tap(inboxButton);
+    await tester.pumpAndSettle();
+
+    expect(find.text('Pagos detectados'), findsOneWidget);
+    expect(find.text('Mercadona'), findsOneWidget);
+    expect(find.text('30,00 €'), findsOneWidget);
+    expect(find.text('Cafetería Sol'), findsOneWidget);
+    expect(find.text('6,50 €'), findsOneWidget);
+    expect(find.textContaining('Hace 10 min'), findsOneWidget);
+    expect(find.textContaining('Hace 2 h'), findsOneWidget);
+    expect(find.text('Limpiar todo'), findsOneWidget);
+
+    // Dividir el primer borrador (Mercadona) -> abre SplitExpenseSheet precargado.
+    await tester.tap(find.text('Dividir').first);
+    await tester.pumpAndSettle();
+
+    expect(find.text('Pago detectado'), findsOneWidget);
+    expect(find.text('Mercadona'), findsOneWidget);
+    expect(find.text('30,00'), findsOneWidget);
+
+    await tester.tap(find.text('+ Añadir por nombre'));
+    await tester.pumpAndSettle();
+    await tester.enterText(find.widgetWithText(TextField, 'Nombre'), 'Marta');
+    await tester.tap(find.text('Añadir'));
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.text('Guardar gasto compartido'));
+    await tester.pumpAndSettle();
+
+    expect(clearedIds, ['inbox-1']);
+    final savedExpenses = await expenseRepository.getAllExpenses();
+    expect(savedExpenses, hasLength(1));
+    expect(savedExpenses.first.merchant, 'Mercadona');
+    expect(savedExpenses.first.source, ExpenseSource.applePay);
+
+    // El badge del botón de bandeja debe actualizarse de 2 a 1.
+    expect(
+      find.descendant(of: inboxButton, matching: find.text('1')),
+      findsOneWidget,
+    );
+  });
+
+  testWidgets(
+      'DetectedExpensesInboxSheet supports discarding individual items and Limpiar todo',
+      (WidgetTester tester) async {
+    const channel = MethodChannel(NativePaymentCaptureService.channelName);
+    final now = DateTime.now();
+    final pendingPayloads = <Map<String, dynamic>>[
+      <String, dynamic>{
+        'id': 'inbox-a',
+        'merchant': 'Gasolinera Repsol',
+        'amount': 45.0,
+        'currencyCode': 'EUR',
+        'source': 'apple_pay',
+        'detectedAt': now.subtract(const Duration(minutes: 5)).toIso8601String(),
+      },
+      <String, dynamic>{
+        'id': 'inbox-b',
+        'merchant': 'Farmacia Central',
+        'amount': 12.4,
+        'currencyCode': 'EUR',
+        'source': 'apple_pay',
+        'detectedAt': now.subtract(const Duration(hours: 1)).toIso8601String(),
+      },
+      <String, dynamic>{
+        'id': 'inbox-c',
+        'merchant': 'Cine Yelmo',
+        'amount': 18.0,
+        'currencyCode': 'EUR',
+        'source': 'android_notification',
+        'detectedAt': now.subtract(const Duration(hours: 5)).toIso8601String(),
+      },
+    ];
+    final clearedIds = <String>[];
+    var clearAllCalls = 0;
+
+    TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+        .setMockMethodCallHandler(channel, (call) async {
+      switch (call.method) {
+        case NativePaymentCaptureService.getPendingExpensesMethod:
+          return List<Map<String, dynamic>>.from(pendingPayloads);
+        case NativePaymentCaptureService.clearPendingExpenseMethod:
+          final args = call.arguments as Map<dynamic, dynamic>;
+          final id = args['id'] as String;
+          clearedIds.add(id);
+          pendingPayloads.removeWhere((item) => item['id'] == id);
+          return null;
+        case NativePaymentCaptureService.clearAllPendingExpensesMethod:
+          clearAllCalls++;
+          pendingPayloads.clear();
+          return null;
+        default:
+          return null;
+      }
+    });
+
+    final captureService = NativePaymentCaptureService(channel: channel);
+    addTearDown(() async {
+      await captureService.dispose();
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+          .setMockMethodCallHandler(channel, null);
+    });
+
+    await tester.pumpWidget(
+      CuadraLoApp(
+        contactRepository: contactRepository,
+        expenseRepository: expenseRepository,
+        paymentCaptureService: captureService,
+        deviceContactsGateway: _FakeDeviceContactsGateway(),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    final inboxButton = find.byTooltip('Pagos detectados');
+    expect(
+      find.descendant(of: inboxButton, matching: find.text('3')),
+      findsOneWidget,
+    );
+
+    await tester.tap(inboxButton);
+    await tester.pumpAndSettle();
+
+    // Descartar individualmente el primer borrador.
+    await tester.tap(find.text('Descartar').first);
+    await tester.pumpAndSettle();
+
+    expect(clearedIds, ['inbox-a']);
+    expect(find.text('Gasolinera Repsol'), findsNothing);
+    expect(find.text('Farmacia Central'), findsOneWidget);
+    expect(find.text('Cine Yelmo'), findsOneWidget);
+
+    // Vaciar el resto pulsando Limpiar todo.
+    await tester.tap(find.text('Limpiar todo'));
+    await tester.pumpAndSettle();
+
+    expect(clearAllCalls, 1);
+    expect(find.text('Sin pagos pendientes'), findsOneWidget);
+    expect(find.text('Limpiar todo'), findsNothing);
+
+    // Cerrar la hoja modal y verificar que el badge ya no muestra contador.
+    await tester.tapAt(const Offset(10, 10));
+    await tester.pumpAndSettle();
+
+    final badge = tester.widget<Badge>(
+      find.descendant(of: inboxButton, matching: find.byType(Badge)),
+    );
+    expect(badge.isLabelVisible, isFalse);
+  });
 }
