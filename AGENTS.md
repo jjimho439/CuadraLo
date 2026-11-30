@@ -10,8 +10,14 @@
   - **Fase 1 (MVP Local-First):** Persistencia local relacional mediante **SQLite (`sqflite`)** en el dispositivo. Garantiza respuesta instantánea, funcionamiento 100% offline y cero fricción de registro/login inicial.
   - **Fase 2 (Sincronización Cloud y Bizums iOS):** Implementación futura de adaptador remoto (**Supabase / PostgreSQL + Edge Functions**) sobre las mismas interfaces de repositorio sin modificar la UI, actuando como servidor receptor 24/7 (Open Banking PSD2 o reenvío de emails bancarios) para tachar Bizums recibidos en iOS automáticamente.
 - **Sensores Nativos (Bifurcación por plataforma):**
-  - **iOS (`ios/Runner` en Swift):** Implementación de `AppIntents` (`openAppWhenRun = false`) conectado a la automatización personal de **Cartera / Transacción** de Apple Atajos (iOS 17+). Al detectar un pago con Apple Pay, guarda los datos temporalmente y dispara una notificación local interactiva (`UNUserNotificationCenter`) con deep link al modal de reparto.
-  - **Android (`android/app` en Kotlin):** Implementación de `NotificationListenerService` para capturar en segundo plano notificaciones de Google Wallet y apps bancarias españolas (BBVA, Santander, CaixaBank, Revolut, etc.), parsear importe y comercio mediante Regex, y lanzar la notificación interactiva propia de la app.
+  - **iOS (`ios/Runner` en Swift):** Implementación de `AppIntents` (`openAppWhenRun = false`) conectado a la automatización personal de **Cartera / Transacción** de Apple Atajos (iOS 17+). Al detectar un pago con Apple Pay, guarda los datos temporalmente en `PendingExpenseStore` (retención de 48 h, sin escribir en SQLite) aplicando una **ventana de deduplicación inteligente de 3 minutos**: si ya existe un borrador activo reciente con el mismo comercio (*case-insensitive* y *trimmed*) o el mismo importe exacto, actualiza dicho borrador conservando su `id` y renovando `detectedAt` en lugar de duplicarlo. Después dispara una notificación local interactiva (`UNUserNotificationCenter`) usando el `id` del borrador como `identifier` de `UNNotificationRequest` para actualizar la notificación previa ante reintentos de tarjeta, con deep link (`cuadralo://split?id=<uuid>`) al modal de reparto.
+  - **Android (`android/app` en Kotlin):** Implementación de `NotificationListenerService` para capturar en segundo plano notificaciones de Google Wallet y apps bancarias españolas (BBVA, Santander, CaixaBank, Revolut, etc.), parsear importe y comercio mediante Regex, aplicar la misma ventana de deduplicación de 3 minutos y retención temporal de 48 h, y lanzar la notificación interactiva propia de la app reutilizando el `id` del borrador.
+  - **Estándar del canal `com.cuadralo/payment_capture` (paridad iOS / futuro Hito 4 Android):**
+    - `consumeInitialDetectedExpense`: devuelve y consume el borrador que abrió la app en arranque en frío (*cold start*).
+    - `onDetectedExpenseOpened` (nativo -> Flutter): entrega en caliente (*warm start*) el borrador pulsado desde una notificación o deep link.
+    - `getPendingExpenses`: devuelve la lista de borradores vigentes (últimas 48 h) ordenados del más reciente al más antiguo.
+    - `clearPendingExpense` (`{"id": "<uuid>"}`): elimina un borrador individual del almacén temporal y limpia su notificación.
+    - `clearAllPendingExpenses`: vacía todos los borradores temporales pendientes y limpia sus notificaciones asociadas.
 
 ## 3. Modelo de Datos Relacional (SQLite hoy / PostgreSQL mañana)
 Separación estricta entre el gasto pagado y las divisiones individuales por deudor:
@@ -41,12 +47,16 @@ Separación estricta entre el gasto pagado y las divisiones individuales por deu
    - `payment_method`: TEXT nullable (`'bizum'`, `'cash'`, `'transfer'`, `'other'`)
 
 ## 4. Flujo UX Definido (Fase 1 - MVP)
-1. **Captura y Notificación:** Tras pagar con el móvil, salta una notificación local: *"Se ha detectado un gasto de [Importe] en [Comercio]. ¿Deseas registrarlo como pago compartido?"*. Si el usuario la ignora o descarta, no se guarda en el dashboard para no ensuciarlo con gastos personales.
-2. **Modal de Reparto Rápido (Deep Link desde la notificación):**
+1. **Captura, Deduplicación y Notificación:** Tras pagar con el móvil, el sensor nativo aplica una **ventana de deduplicación de 3 minutos** (si llega un reintento con el mismo comercio *case-insensitive/trimmed* o mismo importe exacto, actualiza el borrador existente manteniendo su `id`, renueva `detectedAt` y reemplaza la notificación previa en lugar de duplicarla) y lanza la notificación local: *"Se ha detectado un gasto de [Importe] en [Comercio]. ¿Deseas registrarlo como pago compartido?"*. Si el usuario la descarta explícitamente, se elimina; si la ignora sin abrirla, permanece disponible durante **48 horas** en la Bandeja de Pagos Detectados sin ensuciar SQLite ni el dashboard principal.
+2. **Bandeja de Pagos Detectados (48 h):**
+   - Accesible desde un botón en la barra superior de `HomeScreen` con un **badge numérico** cuando existan borradores pendientes de revisar.
+   - Abre la hoja modal `DetectedExpensesInboxSheet` con los pagos detectados en las últimas 48 horas ordenados del más reciente al más antiguo, mostrando comercio, importe, origen y tiempo transcurrido.
+   - Permite **Dividir** cada pago (abriendo `SplitExpenseSheet` precargado y eliminándolo automáticamente de la bandeja al guardar o descartar), **Descartar** individualmente o pulsar **Limpiar todo** para vaciar la bandeja.
+3. **Modal de Reparto Rápido (Deep Link desde notificación o desde la Bandeja):**
    - Muestra comercio e importe total precargados (editables).
    - Permite seleccionar **1 o N personas** desde los contactos reales del teléfono (`flutter_contacts`) como opción predeterminada, o crear un **contacto rápido solo por nombre** ("invitado") si no está en la agenda.
    - Modos de reparto: **A partes iguales** (con opción *"Incluirme a mí en el reparto"* activada por defecto; el usuario que paga no genera fila de deuda consigo mismo, solo se crean `expense_splits` para los demás) o **Importes exactos**.
-3. **Dashboard Principal:**
+4. **Dashboard Principal:**
    - **Vista por Personas:** Agrupa cuánto debe cada contacto en total y permite liquidar todo de golpe o gasto a gasto (marcando fecha y método: Bizum, efectivo, etc.).
    - **Vista por Gastos:** Historial cronológico con barra/estado de cobro de cada pago compartido.
 
