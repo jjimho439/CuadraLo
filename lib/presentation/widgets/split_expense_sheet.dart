@@ -65,6 +65,11 @@ class _SplitExpenseSheetState extends State<SplitExpenseSheet> {
   late final TextEditingController _merchantController;
   late final TextEditingController _amountController;
   final TextEditingController _searchController = TextEditingController();
+  final ScrollController _scrollController = ScrollController();
+  final FocusNode _searchFocusNode = FocusNode();
+  final GlobalKey _searchSectionKey = GlobalKey();
+  double _lastBottomInset = 0;
+  bool _ensureSearchScheduled = false;
 
   final List<SelectedDebtor> _selectedDebtors = <SelectedDebtor>[];
   final Map<String, TextEditingController> _exactControllers =
@@ -106,7 +111,8 @@ class _SplitExpenseSheetState extends State<SplitExpenseSheet> {
 
     _merchantController.addListener(_onFieldChanged);
     _amountController.addListener(_onTotalAmountChanged);
-    _searchController.addListener(_onFieldChanged);
+    _searchController.addListener(_onSearchChanged);
+    _searchFocusNode.addListener(_onSearchFocusChanged);
 
     _initDeviceContacts();
   }
@@ -116,6 +122,8 @@ class _SplitExpenseSheetState extends State<SplitExpenseSheet> {
     _merchantController.dispose();
     _amountController.dispose();
     _searchController.dispose();
+    _scrollController.dispose();
+    _searchFocusNode.dispose();
     for (final controller in _exactControllers.values) {
       controller.dispose();
     }
@@ -126,6 +134,42 @@ class _SplitExpenseSheetState extends State<SplitExpenseSheet> {
     if (!mounted) return;
     setState(() {
       _formError = null;
+    });
+  }
+
+  void _onSearchFocusChanged() {
+    if (!mounted) return;
+    if (_searchFocusNode.hasFocus) {
+      _scheduleEnsureSearchVisible(animate: true);
+    }
+  }
+
+  void _onSearchChanged() {
+    if (!mounted) return;
+    setState(() {
+      _formError = null;
+    });
+    if (_searchFocusNode.hasFocus) {
+      _scheduleEnsureSearchVisible(animate: false);
+    }
+  }
+
+  void _scheduleEnsureSearchVisible({required bool animate}) {
+    if (_ensureSearchScheduled) return;
+    _ensureSearchScheduled = true;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      _ensureSearchScheduled = false;
+      if (!mounted || !_searchFocusNode.hasFocus) return;
+      final searchContext = _searchSectionKey.currentContext;
+      if (searchContext == null) return;
+      Scrollable.ensureVisible(
+        searchContext,
+        alignment: 0.0,
+        alignmentPolicy: ScrollPositionAlignmentPolicy.explicit,
+        duration:
+            animate ? const Duration(milliseconds: 180) : Duration.zero,
+        curve: Curves.easeOutCubic,
+      );
     });
   }
 
@@ -512,67 +556,111 @@ class _SplitExpenseSheetState extends State<SplitExpenseSheet> {
     final colorScheme = theme.colorScheme;
     final frequentContacts = widget.controller.frequentContacts;
     final searchCandidates = _buildSearchCandidates();
+    final bottomInset = MediaQuery.viewInsetsOf(context).bottom;
+    final isKeyboardOpen = bottomInset > 0;
+
+    if (bottomInset > _lastBottomInset && _searchFocusNode.hasFocus) {
+      _scheduleEnsureSearchVisible(animate: false);
+    }
+    _lastBottomInset = bottomInset;
 
     return Scaffold(
       backgroundColor: colorScheme.surface,
-      body: Column(
-        children: [
-          _buildHeader(theme, colorScheme),
-          const Divider(height: 1),
-          Expanded(
-            child: ListView(
-              padding: const EdgeInsets.fromLTRB(20, 16, 20, 24),
-              children: [
-                _buildExpenseDetailsSection(theme),
-                const SizedBox(height: 24),
-                _buildDebtorsSection(
-                  theme,
-                  colorScheme,
-                  frequentContacts: frequentContacts,
-                  searchCandidates: searchCandidates,
-                ),
-                const SizedBox(height: 24),
-                _buildSplitModeSection(theme, colorScheme),
-                if (_formError != null) ...[
-                  const SizedBox(height: 16),
-                  Container(
-                    padding: const EdgeInsets.all(12),
-                    decoration: BoxDecoration(
-                      color: colorScheme.errorContainer,
-                      borderRadius: BorderRadius.circular(12),
-                    ),
-                    child: Row(
-                      children: [
-                        Icon(
-                          Icons.error_outline,
-                          color: colorScheme.onErrorContainer,
-                        ),
-                        const SizedBox(width: 10),
-                        Expanded(
-                          child: Text(
-                            _formError!,
-                            style: theme.textTheme.bodyMedium?.copyWith(
-                              color: colorScheme.onErrorContainer,
-                            ),
-                          ),
-                        ),
-                      ],
-                    ),
+      resizeToAvoidBottomInset: true,
+      body: LayoutBuilder(
+        builder: (context, constraints) {
+          final compactChrome = isKeyboardOpen || constraints.maxHeight < 480;
+          final pinFooter = constraints.maxHeight >= 240;
+
+          return Column(
+            children: [
+              _buildHeader(theme, colorScheme, compact: compactChrome),
+              const Divider(height: 1),
+              Expanded(
+                child: ListView(
+                  controller: _scrollController,
+                  padding: EdgeInsets.fromLTRB(
+                    20,
+                    compactChrome ? 12 : 16,
+                    20,
+                    24,
                   ),
-                ],
+                  children: [
+                    _buildExpenseDetailsSection(theme),
+                    const SizedBox(height: 24),
+                    _buildDebtorsSection(
+                      theme,
+                      colorScheme,
+                      frequentContacts: frequentContacts,
+                      searchCandidates: searchCandidates,
+                    ),
+                    const SizedBox(height: 24),
+                    _buildSplitModeSection(theme, colorScheme),
+                    if (_formError != null) ...[
+                      const SizedBox(height: 16),
+                      _buildFormErrorBanner(theme, colorScheme),
+                    ],
+                    if (!pinFooter) ...[
+                      const SizedBox(height: 20),
+                      _buildFooterActions(colorScheme),
+                    ],
+                  ],
+                ),
+              ),
+              if (pinFooter) ...[
+                const Divider(height: 1),
+                _buildFooter(
+                  colorScheme,
+                  isKeyboardOpen: isKeyboardOpen,
+                  compact: compactChrome,
+                ),
               ],
+            ],
+          );
+        },
+      ),
+    );
+  }
+
+  Widget _buildFormErrorBanner(ThemeData theme, ColorScheme colorScheme) {
+    return Container(
+      padding: const EdgeInsets.all(12),
+      decoration: BoxDecoration(
+        color: colorScheme.errorContainer,
+        borderRadius: BorderRadius.circular(12),
+      ),
+      child: Row(
+        children: [
+          Icon(
+            Icons.error_outline,
+            color: colorScheme.onErrorContainer,
+          ),
+          const SizedBox(width: 10),
+          Expanded(
+            child: Text(
+              _formError!,
+              style: theme.textTheme.bodyMedium?.copyWith(
+                color: colorScheme.onErrorContainer,
+              ),
             ),
           ),
-          const Divider(height: 1),
-          _buildFooter(colorScheme),
         ],
       ),
     );
   }
 
-  Widget _buildHeader(ThemeData theme, ColorScheme colorScheme) {
+  Widget _buildHeader(
+    ThemeData theme,
+    ColorScheme colorScheme, {
+    required bool compact,
+  }) {
     return Padding(
-      padding: const EdgeInsets.fromLTRB(20, 14, 12, 12),
+      padding: EdgeInsets.fromLTRB(
+        20,
+        compact ? 6 : 14,
+        12,
+        compact ? 6 : 12,
+      ),
       child: Row(
         children: [
           Icon(
@@ -585,20 +673,27 @@ class _SplitExpenseSheetState extends State<SplitExpenseSheet> {
           Expanded(
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
+              mainAxisSize: MainAxisSize.min,
               children: [
                 Text(
                   _isDetectedDraft ? 'Pago detectado' : 'Nuevo gasto compartido',
-                  style: theme.textTheme.titleLarge,
+                  style: compact
+                      ? theme.textTheme.titleMedium
+                      : theme.textTheme.titleLarge,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
                 ),
-                Text(
-                  SpanishFormatters.formatDateTime(_paidAt),
-                  style: theme.textTheme.bodySmall?.copyWith(
-                    color: colorScheme.onSurfaceVariant,
+                if (!compact)
+                  Text(
+                    SpanishFormatters.formatDateTime(_paidAt),
+                    style: theme.textTheme.bodySmall?.copyWith(
+                      color: colorScheme.onSurfaceVariant,
+                    ),
                   ),
-                ),
               ],
             ),
           ),
+          const SizedBox(width: 8),
           Chip(
             label: Text(SpanishFormatters.expenseSourceLabel(_source)),
             visualDensity: VisualDensity.compact,
@@ -774,22 +869,30 @@ class _SplitExpenseSheetState extends State<SplitExpenseSheet> {
         ],
         const SizedBox(height: 14),
         _buildContactsPermissionBanner(theme, colorScheme),
-        const SizedBox(height: 12),
-        TextField(
-          controller: _searchController,
-          decoration: InputDecoration(
-            labelText: 'Buscar contactos',
-            hintText: 'Nombre o teléfono',
-            prefixIcon: const Icon(Icons.search),
-            suffixIcon: _searchController.text.isNotEmpty
-                ? IconButton(
-                    tooltip: 'Limpiar búsqueda',
-                    icon: const Icon(Icons.clear),
-                    onPressed: () => _searchController.clear(),
-                  )
-                : null,
-            border: OutlineInputBorder(
-              borderRadius: BorderRadius.circular(12),
+        KeyedSubtree(
+          key: _searchSectionKey,
+          child: Padding(
+            padding: const EdgeInsets.only(top: 12),
+            child: TextField(
+              controller: _searchController,
+              focusNode: _searchFocusNode,
+              textInputAction: TextInputAction.search,
+              scrollPadding: const EdgeInsets.fromLTRB(20, 12, 20, 140),
+              decoration: InputDecoration(
+                labelText: 'Buscar contactos',
+                hintText: 'Nombre o teléfono',
+                prefixIcon: const Icon(Icons.search),
+                suffixIcon: _searchController.text.isNotEmpty
+                    ? IconButton(
+                        tooltip: 'Limpiar búsqueda',
+                        icon: const Icon(Icons.clear),
+                        onPressed: () => _searchController.clear(),
+                      )
+                    : null,
+                border: OutlineInputBorder(
+                  borderRadius: BorderRadius.circular(12),
+                ),
+              ),
             ),
           ),
         ),
@@ -1008,12 +1111,16 @@ class _SplitExpenseSheetState extends State<SplitExpenseSheet> {
                   Row(
                     mainAxisAlignment: MainAxisAlignment.spaceBetween,
                     children: [
-                      Text(
-                        'Tu parte (ya pagada)',
-                        style: theme.textTheme.bodyMedium?.copyWith(
-                          color: colorScheme.onSurfaceVariant,
+                      Expanded(
+                        child: Text(
+                          'Tu parte (ya pagada)',
+                          style: theme.textTheme.bodyMedium?.copyWith(
+                            color: colorScheme.onSurfaceVariant,
+                          ),
+                          overflow: TextOverflow.ellipsis,
                         ),
                       ),
+                      const SizedBox(width: 8),
                       Text(
                         SpanishFormatters.formatCurrency(payerPart),
                         style: theme.textTheme.bodyMedium?.copyWith(
@@ -1135,7 +1242,13 @@ class _SplitExpenseSheetState extends State<SplitExpenseSheet> {
               Row(
                 mainAxisAlignment: MainAxisAlignment.spaceBetween,
                 children: [
-                  const Text('Total asignado a deudores'),
+                  const Expanded(
+                    child: Text(
+                      'Total asignado a deudores',
+                      overflow: TextOverflow.ellipsis,
+                    ),
+                  ),
+                  const SizedBox(width: 8),
                   Text(
                     SpanishFormatters.formatCurrency(validation.assignedTotal),
                     style: theme.textTheme.titleSmall?.copyWith(
@@ -1151,10 +1264,16 @@ class _SplitExpenseSheetState extends State<SplitExpenseSheet> {
               Row(
                 mainAxisAlignment: MainAxisAlignment.spaceBetween,
                 children: [
-                  Text(
-                    exceedsTotal ? 'Exceso sobre el total' : 'Tu parte / resto',
-                    style: theme.textTheme.bodySmall,
+                  Expanded(
+                    child: Text(
+                      exceedsTotal
+                          ? 'Exceso sobre el total'
+                          : 'Tu parte / resto',
+                      style: theme.textTheme.bodySmall,
+                      overflow: TextOverflow.ellipsis,
+                    ),
                   ),
+                  const SizedBox(width: 8),
                   Text(
                     SpanishFormatters.formatCurrency(
                       validation.remainingAmount.abs(),
@@ -1185,49 +1304,60 @@ class _SplitExpenseSheetState extends State<SplitExpenseSheet> {
     );
   }
 
-  Widget _buildFooter(ColorScheme colorScheme) {
+  Widget _buildFooter(
+    ColorScheme colorScheme, {
+    required bool isKeyboardOpen,
+    required bool compact,
+  }) {
     return SafeArea(
       top: false,
+      bottom: !isKeyboardOpen,
       child: Padding(
         padding: EdgeInsets.fromLTRB(
           20,
-          12,
+          compact ? 8 : 12,
           20,
-          16 + MediaQuery.viewInsetsOf(context).bottom,
+          compact ? 8 : 16,
         ),
-        child: Row(
-          children: [
-            if (_isDetectedDraft) ...[
-              OutlinedButton(
-                onPressed: _isSaving
-                    ? null
-                    : () => Navigator.of(context)
-                        .pop(SplitExpenseSheetOutcome.discarded),
-                child: const Text('Descartar gasto'),
-              ),
-              const SizedBox(width: 12),
-            ],
-            Expanded(
-              child: FilledButton.icon(
-                onPressed: _isSaving ? null : _saveExpense,
-                icon: _isSaving
-                    ? SizedBox(
-                        width: 18,
-                        height: 18,
-                        child: CircularProgressIndicator(
-                          strokeWidth: 2,
-                          color: colorScheme.onPrimary,
-                        ),
-                      )
-                    : const Icon(Icons.check),
-                label: Text(
-                  _isSaving ? 'Guardando...' : 'Guardar gasto compartido',
-                ),
-              ),
-            ),
-          ],
-        ),
+        child: _buildFooterActions(colorScheme),
       ),
+    );
+  }
+
+  Widget _buildFooterActions(ColorScheme colorScheme) {
+    return Row(
+      children: [
+        if (_isDetectedDraft) ...[
+          OutlinedButton(
+            onPressed: _isSaving
+                ? null
+                : () => Navigator.of(context)
+                    .pop(SplitExpenseSheetOutcome.discarded),
+            child: const Text('Descartar gasto'),
+          ),
+          const SizedBox(width: 12),
+        ],
+        Expanded(
+          child: FilledButton.icon(
+            onPressed: _isSaving ? null : _saveExpense,
+            icon: _isSaving
+                ? SizedBox(
+                    width: 18,
+                    height: 18,
+                    child: CircularProgressIndicator(
+                      strokeWidth: 2,
+                      color: colorScheme.onPrimary,
+                    ),
+                  )
+                : const Icon(Icons.check),
+            label: Text(
+              _isSaving ? 'Guardando...' : 'Guardar gasto compartido',
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+            ),
+          ),
+        ),
+      ],
     );
   }
 }
@@ -1275,33 +1405,35 @@ class _AddManualGuestDialogState extends State<_AddManualGuestDialog> {
   Widget build(BuildContext context) {
     return AlertDialog(
       title: const Text('Añadir persona por nombre'),
-      content: Column(
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          TextField(
-            controller: _nameController,
-            autofocus: true,
-            textCapitalization: TextCapitalization.words,
-            decoration: InputDecoration(
-              labelText: 'Nombre',
-              hintText: 'Ej. Carlos',
-              errorText: _errorText,
-              border: const OutlineInputBorder(),
+      content: SingleChildScrollView(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            TextField(
+              controller: _nameController,
+              autofocus: true,
+              textCapitalization: TextCapitalization.words,
+              decoration: InputDecoration(
+                labelText: 'Nombre',
+                hintText: 'Ej. Carlos',
+                errorText: _errorText,
+                border: const OutlineInputBorder(),
+              ),
+              onSubmitted: (_) => _submit(),
             ),
-            onSubmitted: (_) => _submit(),
-          ),
-          const SizedBox(height: 12),
-          TextField(
-            controller: _phoneController,
-            keyboardType: TextInputType.phone,
-            decoration: const InputDecoration(
-              labelText: 'Teléfono (opcional)',
-              hintText: '+34 600 000 000',
-              border: OutlineInputBorder(),
+            const SizedBox(height: 12),
+            TextField(
+              controller: _phoneController,
+              keyboardType: TextInputType.phone,
+              decoration: const InputDecoration(
+                labelText: 'Teléfono (opcional)',
+                hintText: '+34 600 000 000',
+                border: OutlineInputBorder(),
+              ),
+              onSubmitted: (_) => _submit(),
             ),
-            onSubmitted: (_) => _submit(),
-          ),
-        ],
+          ],
+        ),
       ),
       actions: [
         TextButton(
