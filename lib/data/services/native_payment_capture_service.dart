@@ -19,6 +19,7 @@ class NativePaymentCaptureService {
   static const String clearPendingExpenseMethod = 'clearPendingExpense';
   static const String getPendingExpensesMethod = 'getPendingExpenses';
   static const String clearAllPendingExpensesMethod = 'clearAllPendingExpenses';
+  static const String openShortcutsAppMethod = 'openShortcutsApp';
 
   final MethodChannel _channel;
   final StreamController<DetectedExpenseDraft> _controller =
@@ -99,6 +100,29 @@ class NativePaymentCaptureService {
       // Plataforma sin canal nativo implementado todavía (p. ej. tests o desktop).
     } on PlatformException {
       // No bloquear la UI si el almacén nativo ya estaba vacío.
+    }
+  }
+
+  /// Intenta abrir la app nativa de Apple Atajos (`shortcuts://`) en iOS.
+  ///
+  /// Devuelve `true` si iOS pudo lanzarla y `false` de forma segura si no está
+  /// disponible o no se pudo abrir, sin propagar excepciones.
+  Future<bool> openShortcutsApp() {
+    return launchShortcutsApp(channel: _channel);
+  }
+
+  /// Variante estática para abrir `shortcuts://` sin crear suscripciones de stream.
+  static Future<bool> launchShortcutsApp({MethodChannel? channel}) async {
+    final targetChannel = channel ?? const MethodChannel(channelName);
+    try {
+      final opened = await targetChannel.invokeMethod<bool>(
+        openShortcutsAppMethod,
+      );
+      return opened ?? false;
+    } on MissingPluginException {
+      return false;
+    } on PlatformException {
+      return false;
     }
   }
 

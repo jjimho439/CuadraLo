@@ -1,5 +1,6 @@
 import Flutter
 import Foundation
+import UIKit
 
 /// Puente `MethodChannel` y gestor de deep links (`cuadralo://split`) entre iOS y Flutter.
 ///
@@ -114,6 +115,22 @@ final class PaymentCaptureBridge {
       PendingExpenseStore.shared.removeAll()
       DetectedExpenseNotificationManager.shared.removeNotifications(for: ids)
       result(nil)
+
+    case "openShortcutsApp":
+      guard let url = URL(string: "shortcuts://") else {
+        result(false)
+        return
+      }
+      DispatchQueue.main.async {
+        let application = UIApplication.shared
+        guard application.canOpenURL(url) else {
+          result(false)
+          return
+        }
+        application.open(url, options: [:]) { opened in
+          result(opened)
+        }
+      }
 
     default:
       result(FlutterMethodNotImplemented)

@@ -8,4 +8,5 @@ export 'widgets/expenses_tab_view.dart';
 export 'widgets/pending_summary_card.dart';
 export 'widgets/people_tab_view.dart';
 export 'widgets/settle_debt_sheet.dart';
+export 'widgets/shortcuts_setup_sheet.dart';
 export 'widgets/split_expense_sheet.dart';

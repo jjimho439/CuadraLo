@@ -1,6 +1,7 @@
 import 'package:cuadralo/data/data.dart';
 import 'package:cuadralo/domain/domain.dart';
 import 'package:cuadralo/presentation/presentation.dart';
+import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
@@ -911,5 +912,331 @@ void main() {
       find.descendant(of: inboxButton, matching: find.byType(Badge)),
     );
     expect(badge.isLabelVisible, isFalse);
+  });
+
+  testWidgets(
+      'SplitExpenseSheet adapts without overflow when keyboard opens during name search and keeps search field and filtered contacts visible',
+      (WidgetTester tester) async {
+    const devicePixelRatio = 2.0;
+    const logicalWidth = 414.0;
+    const logicalHeight = 896.0;
+    const keyboardHeight = 346.0;
+
+    tester.view.devicePixelRatio = devicePixelRatio;
+    tester.view.physicalSize = const Size(
+      logicalWidth * devicePixelRatio,
+      logicalHeight * devicePixelRatio,
+    );
+    tester.view.viewPadding = const FakeViewPadding(
+      top: 48.0 * devicePixelRatio,
+      bottom: 34.0 * devicePixelRatio,
+    );
+    tester.view.padding = const FakeViewPadding(
+      top: 48.0 * devicePixelRatio,
+      bottom: 34.0 * devicePixelRatio,
+    );
+    tester.view.viewInsets = FakeViewPadding.zero;
+
+    addTearDown(() {
+      tester.view.resetViewInsets();
+      tester.view.resetPadding();
+      tester.view.resetViewPadding();
+      tester.view.resetPhysicalSize();
+      tester.view.resetDevicePixelRatio();
+    });
+
+    final controller = DashboardController(
+      contactRepository: contactRepository,
+      expenseRepository: expenseRepository,
+    );
+    addTearDown(controller.dispose);
+
+    // Precargar un gasto previo para poblar "Frecuentes y recientes" encima del buscador.
+    await controller.createSharedExpense(
+      merchant: 'Café previo',
+      totalAmount: 10.0,
+      source: ExpenseSource.manual,
+      paidAt: DateTime(2026, 11, 25, 10, 0),
+      allocations: const [
+        DebtorAllocation(
+          debtor: SelectedDebtor(
+            selectionKey: 'dev:dev-1',
+            deviceContactId: 'dev-1',
+            displayName: 'Ana López',
+            phoneNumber: '+34600111222',
+            isManual: false,
+          ),
+          amountOwed: 5.0,
+        ),
+      ],
+    );
+
+    final contactsGateway = _FakeDeviceContactsGateway(
+      initialPermission: DeviceContactsPermission.granted,
+      contacts: const [
+        DeviceContactCandidate(
+          deviceContactId: 'dev-1',
+          displayName: 'Ana López',
+          phoneNumber: '+34600111222',
+        ),
+        DeviceContactCandidate(
+          deviceContactId: 'dev-2',
+          displayName: 'Carlos Pérez',
+          phoneNumber: '+34600222333',
+        ),
+        DeviceContactCandidate(
+          deviceContactId: 'dev-3',
+          displayName: 'Marcos Ruiz',
+          phoneNumber: '+34600333444',
+        ),
+        DeviceContactCandidate(
+          deviceContactId: 'dev-4',
+          displayName: 'María García',
+          phoneNumber: '+34600444555',
+        ),
+        DeviceContactCandidate(
+          deviceContactId: 'dev-5',
+          displayName: 'Sofía Martín',
+          phoneNumber: '+34600555666',
+        ),
+      ],
+    );
+
+    final detectedDraft = DetectedExpenseDraft(
+      id: 'draft-iphone11-1',
+      merchant: 'Mercadona',
+      amount: 31.75,
+      source: ExpenseSource.applePay,
+      detectedAt: DateTime(2026, 11, 26, 18, 0),
+    );
+
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: Builder(
+            builder: (context) => Center(
+              child: FilledButton(
+                onPressed: () {
+                  SplitExpenseSheet.show(
+                    context,
+                    controller: controller,
+                    deviceContactsGateway: contactsGateway,
+                    draft: detectedDraft,
+                  );
+                },
+                child: const Text('Abrir reparto'),
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.text('Abrir reparto'));
+    await tester.pumpAndSettle();
+
+    final searchField = find.widgetWithText(TextField, 'Buscar contactos');
+    expect(searchField, findsOneWidget);
+
+    // Enfocar el buscador y simular apertura de teclado (viewInsets.bottom).
+    await tester.tap(searchField);
+    await tester.pump();
+    tester.view.viewInsets = const FakeViewPadding(
+      bottom: keyboardHeight * devicePixelRatio,
+    );
+    tester.view.padding = const FakeViewPadding(
+      top: 48.0 * devicePixelRatio,
+      bottom: 0.0,
+    );
+    await tester.pumpAndSettle();
+
+    // Escribir una búsqueda por nombre con el teclado abierto.
+    await tester.enterText(searchField, 'Mar');
+    await tester.pumpAndSettle();
+
+    expect(find.widgetWithText(CheckboxListTile, 'Ana López'), findsNothing);
+    expect(find.widgetWithText(CheckboxListTile, 'Carlos Pérez'), findsNothing);
+    expect(find.widgetWithText(CheckboxListTile, 'Marcos Ruiz'), findsOneWidget);
+    expect(find.widgetWithText(CheckboxListTile, 'María García'), findsOneWidget);
+
+    final sheetListView = find
+        .descendant(
+          of: find.byType(SplitExpenseSheet),
+          matching: find.byWidgetPredicate(
+            (widget) =>
+                widget is ListView && widget.scrollDirection == Axis.vertical,
+          ),
+        )
+        .first;
+    final viewportRect = tester.getRect(sheetListView);
+    final searchRect = tester.getRect(searchField);
+    final marcosRect = tester.getRect(
+      find.widgetWithText(CheckboxListTile, 'Marcos Ruiz'),
+    );
+    final mariaRect = tester.getRect(
+      find.widgetWithText(CheckboxListTile, 'María García'),
+    );
+    const keyboardTop = logicalHeight - keyboardHeight;
+
+    // Tanto el campo de búsqueda como los resultados filtrados deben quedar
+    // completamente visibles dentro del viewport del ListView y por encima del teclado.
+    expect(viewportRect.height, greaterThan(150));
+    expect(searchRect.top, greaterThanOrEqualTo(viewportRect.top));
+    expect(searchRect.bottom, lessThanOrEqualTo(viewportRect.bottom));
+    expect(searchRect.bottom, lessThanOrEqualTo(keyboardTop));
+
+    expect(marcosRect.top, greaterThanOrEqualTo(viewportRect.top));
+    expect(marcosRect.bottom, lessThanOrEqualTo(viewportRect.bottom));
+    expect(marcosRect.bottom, lessThanOrEqualTo(keyboardTop));
+
+    expect(mariaRect.top, greaterThanOrEqualTo(viewportRect.top));
+    expect(mariaRect.bottom, lessThanOrEqualTo(viewportRect.bottom));
+    expect(mariaRect.bottom, lessThanOrEqualTo(keyboardTop));
+
+    // Seleccionar un contacto filtrado sin cerrar el teclado.
+    await tester.tap(find.widgetWithText(CheckboxListTile, 'María García'));
+    await tester.pumpAndSettle();
+
+    final mariaTile = tester.widget<CheckboxListTile>(
+      find.widgetWithText(CheckboxListTile, 'María García'),
+    );
+    expect(mariaTile.value, isTrue);
+
+    // Cambiar la búsqueda manteniendo el teclado abierto.
+    await tester.enterText(searchField, 'Sof');
+    await tester.pumpAndSettle();
+
+    final sofiaTileFinder = find.widgetWithText(CheckboxListTile, 'Sofía Martín');
+    expect(sofiaTileFinder, findsOneWidget);
+    final sofiaRect = tester.getRect(sofiaTileFinder);
+    expect(sofiaRect.top, greaterThanOrEqualTo(viewportRect.top));
+    expect(sofiaRect.bottom, lessThanOrEqualTo(viewportRect.bottom));
+    expect(sofiaRect.bottom, lessThanOrEqualTo(keyboardTop));
+  });
+
+  testWidgets(
+      'HomeScreen on iOS shows Shortcuts guide access, opens 3-step ShortcutsSetupSheet and handles shortcuts:// safely',
+      (WidgetTester tester) async {
+    debugDefaultTargetPlatformOverride = TargetPlatform.iOS;
+    try {
+      var openCalls = 0;
+      var shouldSucceed = true;
+      var shouldThrow = false;
+
+      await tester.pumpWidget(
+        CuadraLoApp(
+          contactRepository: contactRepository,
+          expenseRepository: expenseRepository,
+          deviceContactsGateway: _FakeDeviceContactsGateway(),
+          onOpenShortcuts: () async {
+            openCalls++;
+            if (shouldThrow) {
+              throw PlatformException(code: 'UNAVAILABLE');
+            }
+            return shouldSucceed;
+          },
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      // En iOS aparecen tanto el acceso en cabecera como la tarjeta recordatorio.
+      final headerButton = find.byTooltip('Configurar Atajos de Apple');
+      expect(headerButton, findsOneWidget);
+      expect(find.text('Activa la captura con Apple Pay'), findsOneWidget);
+      expect(find.text('Ver guía'), findsOneWidget);
+
+      // Abrir la guía desde la tarjeta recordatorio y verificar los 3 pasos.
+      await tester.tap(find.text('Ver guía'));
+      await tester.pumpAndSettle();
+
+      expect(find.byType(ShortcutsSetupSheet), findsOneWidget);
+      expect(find.text('Configurar Atajos de Apple'), findsOneWidget);
+      expect(
+        find.textContaining('Automatización > + > Transacción'),
+        findsOneWidget,
+      );
+      expect(
+        find.textContaining('Ejecutar inmediatamente'),
+        findsWidgets,
+      );
+      expect(
+        find.textContaining('Registrar gasto detectado'),
+        findsWidgets,
+      );
+      expect(find.text('Importe'), findsOneWidget);
+      expect(find.text('Comercio'), findsOneWidget);
+
+      // Caso 1: apertura correcta de shortcuts:// sin aviso de error.
+      await tester.tap(find.text('Abrir Atajos'));
+      await tester.pumpAndSettle();
+      expect(openCalls, 1);
+      expect(find.textContaining('No se pudo abrir la app Atajos'), findsNothing);
+
+      // Caso 2: apertura fallida (retorna false) -> muestra aviso en español.
+      shouldSucceed = false;
+      await tester.tap(find.text('Abrir Atajos'));
+      await tester.pumpAndSettle();
+      expect(openCalls, 2);
+      expect(
+        find.textContaining('No se pudo abrir la app Atajos'),
+        findsOneWidget,
+      );
+
+      // Caso 3: excepción al lanzar -> controlada sin propagar fallo.
+      shouldThrow = true;
+      await tester.tap(find.text('Abrir Atajos'));
+      await tester.pumpAndSettle();
+      expect(openCalls, 3);
+      expect(
+        find.textContaining('No se pudo abrir la app Atajos'),
+        findsOneWidget,
+      );
+
+      // Cerrar la guía y descartar la tarjeta recordatorio.
+      await tester.tap(find.text('Entendido'));
+      await tester.pumpAndSettle();
+      expect(find.byType(ShortcutsSetupSheet), findsNothing);
+
+      await tester.tap(find.byTooltip('Ocultar recordatorio'));
+      await tester.pumpAndSettle();
+      expect(find.text('Activa la captura con Apple Pay'), findsNothing);
+
+      // El botón de cabecera sigue permitiendo reabrir la guía en cualquier momento.
+      await tester.tap(headerButton);
+      await tester.pumpAndSettle();
+      expect(find.byType(ShortcutsSetupSheet), findsOneWidget);
+    } finally {
+      debugDefaultTargetPlatformOverride = null;
+    }
+  });
+
+  testWidgets(
+      'HomeScreen on Android hides Apple Shortcuts guide access and ShortcutsSetupSheet.show does not open',
+      (WidgetTester tester) async {
+    debugDefaultTargetPlatformOverride = TargetPlatform.android;
+    try {
+      await tester.pumpWidget(
+        CuadraLoApp(
+          contactRepository: contactRepository,
+          expenseRepository: expenseRepository,
+          deviceContactsGateway: _FakeDeviceContactsGateway(),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      expect(find.byTooltip('Configurar Atajos de Apple'), findsNothing);
+      expect(find.text('Activa la captura con Apple Pay'), findsNothing);
+      expect(find.text('Ver guía'), findsNothing);
+      expect(find.byType(ShortcutsSetupSheet), findsNothing);
+
+      // Incluso si se invoca ShortcutsSetupSheet.show en Android, no debe abrirse.
+      final homeContext = tester.element(find.byType(HomeScreen));
+      await ShortcutsSetupSheet.show(homeContext);
+      await tester.pumpAndSettle();
+      expect(find.byType(ShortcutsSetupSheet), findsNothing);
+    } finally {
+      debugDefaultTargetPlatformOverride = null;
+    }
   });
 }

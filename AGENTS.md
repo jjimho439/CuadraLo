@@ -18,6 +18,7 @@
     - `getPendingExpenses`: devuelve la lista de borradores vigentes (últimas 48 h) ordenados del más reciente al más antiguo.
     - `clearPendingExpense` (`{"id": "<uuid>"}`): elimina un borrador individual del almacén temporal y limpia su notificación.
     - `clearAllPendingExpenses`: vacía todos los borradores temporales pendientes y limpia sus notificaciones asociadas.
+    - `openShortcutsApp` (solo iOS): comprueba `canOpenURL` para el esquema `shortcuts://` (`LSApplicationQueriesSchemes: ["shortcuts"]` en `Info.plist`) y abre la app Apple Atajos de forma segura devolviendo `bool` sin propagar excepciones si no está disponible.
 
 ## 3. Modelo de Datos Relacional (SQLite hoy / PostgreSQL mañana)
 Separación estricta entre el gasto pagado y las divisiones individuales por deudor:
@@ -59,6 +60,9 @@ Separación estricta entre el gasto pagado y las divisiones individuales por deu
 4. **Dashboard Principal:**
    - **Vista por Personas:** Agrupa cuánto debe cada contacto en total y permite liquidar todo de golpe o gasto a gasto (marcando fecha y método: Bizum, efectivo, etc.).
    - **Vista por Gastos:** Historial cronológico con barra/estado de cobro de cada pago compartido.
+5. **Configuración Guiada por Plataforma (exclusiva por SO en `HomeScreen`):**
+   - **iOS (`Theme.of(context).platform == TargetPlatform.iOS`):** Muestra un acceso rápido en la cabecera (`Configurar Atajos de Apple`) y una tarjeta recordatorio discreta/descartable (mientras no existan borradores detectados ni gastos de Apple Pay) que abren `ShortcutsSetupSheet`. Esta hoja modal explica en 3 pasos visuales cómo crear la automatización de **Cartera > Transacción** con **Ejecutar inmediatamente** y la acción **Registrar gasto detectado** de CuadraLo (vinculando **Importe** y **Comercio**), e incluye el botón seguro para abrir `shortcuts://`. Oculta por completo en Android y plataformas no iOS.
+   - **Android (reservado para Hito 4):** Este mismo espacio contextual por plataforma alojará el acceso guiado para conceder el permiso de **Acceso a notificaciones** (`NotificationListenerService`) únicamente en Android, manteniendo ambas experiencias desacopladas por sistema operativo.
 
 ## 5. Hoja de Ruta (Orden de Ejecución)
 - **Hito 1 (Completado):** Estructura limpia del proyecto (Domain / Data / Presentation), modelos, interfaces de repositorio e implementación local con SQLite (`sqflite`) + configuración de notificaciones locales.
