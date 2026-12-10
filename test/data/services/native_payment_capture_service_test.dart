@@ -195,6 +195,38 @@ void main() {
       expect(recordedCalls.single.method, 'clearAllPendingExpenses');
     });
 
+    test('openShortcutsApp returns true when native opens shortcuts://',
+        () async {
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+          .setMockMethodCallHandler(channel, (call) async {
+        recordedCalls.add(call);
+        if (call.method == NativePaymentCaptureService.openShortcutsAppMethod) {
+          return true;
+        }
+        return false;
+      });
+
+      final opened = await service.openShortcutsApp();
+
+      expect(opened, isTrue);
+      expect(recordedCalls.single.method, 'openShortcutsApp');
+    });
+
+    test('openShortcutsApp returns false safely when unavailable or missing',
+        () async {
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+          .setMockMethodCallHandler(channel, null);
+
+      expect(await service.openShortcutsApp(), isFalse);
+
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+          .setMockMethodCallHandler(channel, (call) async {
+        throw PlatformException(code: 'UNAVAILABLE');
+      });
+
+      expect(await service.openShortcutsApp(), isFalse);
+    });
+
     test('parseDraft ignores invalid payloads and normalizes fallback values',
         () {
       expect(NativePaymentCaptureService.parseDraft(null), isNull);
