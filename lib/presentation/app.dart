@@ -16,6 +16,7 @@ class CuadraLoApp extends StatelessWidget {
     this.notificationService,
     this.paymentCaptureService,
     this.deviceContactsGateway,
+    this.onOpenShortcuts,
   });
 
   final ContactRepository contactRepository;
@@ -23,6 +24,7 @@ class CuadraLoApp extends StatelessWidget {
   final LocalNotificationService? notificationService;
   final NativePaymentCaptureService? paymentCaptureService;
   final DeviceContactsGateway? deviceContactsGateway;
+  final Future<bool> Function()? onOpenShortcuts;
 
   @override
   Widget build(BuildContext context) {
@@ -37,6 +39,7 @@ class CuadraLoApp extends StatelessWidget {
         notificationService: notificationService,
         paymentCaptureService: paymentCaptureService,
         deviceContactsGateway: deviceContactsGateway,
+        onOpenShortcuts: onOpenShortcuts,
       ),
     );
   }

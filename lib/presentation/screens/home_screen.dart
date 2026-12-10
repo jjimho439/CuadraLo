@@ -6,6 +6,7 @@ import '../../data/services/flutter_device_contacts_gateway.dart';
 import '../../data/services/local_notification_service.dart';
 import '../../data/services/native_payment_capture_service.dart';
 import '../../domain/entities/detected_expense_draft.dart';
+import '../../domain/entities/expense.dart';
 import '../../domain/repositories/contact_repository.dart';
 import '../../domain/repositories/expense_repository.dart';
 import '../../domain/services/device_contacts_gateway.dart';
@@ -16,6 +17,7 @@ import '../widgets/expenses_tab_view.dart';
 import '../widgets/pending_summary_card.dart';
 import '../widgets/people_tab_view.dart';
 import '../widgets/settle_debt_sheet.dart';
+import '../widgets/shortcuts_setup_sheet.dart';
 import '../widgets/split_expense_sheet.dart';
 
 /// Pantalla principal del Dashboard de CuadraLo.
@@ -30,6 +32,7 @@ class HomeScreen extends StatefulWidget {
     this.notificationService,
     this.paymentCaptureService,
     this.deviceContactsGateway,
+    this.onOpenShortcuts,
   });
 
   final ContactRepository contactRepository;
@@ -37,6 +40,7 @@ class HomeScreen extends StatefulWidget {
   final LocalNotificationService? notificationService;
   final NativePaymentCaptureService? paymentCaptureService;
   final DeviceContactsGateway? deviceContactsGateway;
+  final Future<bool> Function()? onOpenShortcuts;
 
   @override
   State<HomeScreen> createState() => _HomeScreenState();
@@ -48,6 +52,11 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
   StreamSubscription<DetectedExpenseDraft>? _captureSubscription;
   List<DetectedExpenseDraft> _pendingDrafts = const [];
   bool _isShowingSheet = false;
+  bool _isShortcutsReminderDismissed = false;
+
+  bool get _hasApplePayExpenses => _controller.expenses.any(
+        (item) => item.expense.source == ExpenseSource.applePay,
+      );
 
   @override
   void initState() {
@@ -203,6 +212,36 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     }
   }
 
+  Future<bool> _handleOpenShortcutsApp() {
+    final customOpener = widget.onOpenShortcuts;
+    if (customOpener != null) {
+      return customOpener();
+    }
+    final captureService = widget.paymentCaptureService;
+    if (captureService != null) {
+      return captureService.openShortcutsApp();
+    }
+    return NativePaymentCaptureService.launchShortcutsApp();
+  }
+
+  Future<void> _openShortcutsSetupSheet() async {
+    if (!mounted ||
+        _isShowingSheet ||
+        Theme.of(context).platform != TargetPlatform.iOS) {
+      return;
+    }
+    _isShowingSheet = true;
+
+    try {
+      await ShortcutsSetupSheet.show(
+        context,
+        onOpenShortcuts: _handleOpenShortcutsApp,
+      );
+    } finally {
+      _isShowingSheet = false;
+    }
+  }
+
   Future<void> _handleSettleAllForPerson(PersonDebtSummary person) async {
     final count = person.pendingSplits.length;
     final selection = await SettleDebtSheet.show(
@@ -300,11 +339,91 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
       ..showSnackBar(SnackBar(content: Text(message)));
   }
 
+  Widget _buildIosShortcutsReminderCard(BuildContext context) {
+    final theme = Theme.of(context);
+    final colorScheme = theme.colorScheme;
+
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(16, 4, 16, 8),
+      child: Card(
+        margin: EdgeInsets.zero,
+        elevation: 0,
+        color: colorScheme.surfaceContainerLow,
+        shape: RoundedRectangleBorder(
+          borderRadius: BorderRadius.circular(16),
+          side: BorderSide(
+            color: colorScheme.outlineVariant.withValues(alpha: 0.7),
+          ),
+        ),
+        child: InkWell(
+          borderRadius: BorderRadius.circular(16),
+          onTap: _openShortcutsSetupSheet,
+          child: Padding(
+            padding: const EdgeInsets.fromLTRB(14, 12, 8, 12),
+            child: Row(
+              children: [
+                CircleAvatar(
+                  radius: 18,
+                  backgroundColor: colorScheme.secondaryContainer,
+                  foregroundColor: colorScheme.onSecondaryContainer,
+                  child: const Icon(Icons.bolt_outlined, size: 20),
+                ),
+                const SizedBox(width: 12),
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        'Activa la captura con Apple Pay',
+                        style: theme.textTheme.titleSmall?.copyWith(
+                          fontWeight: FontWeight.w600,
+                        ),
+                      ),
+                      const SizedBox(height: 2),
+                      Text(
+                        'Configura Atajos en 3 pasos para detectar tus pagos automáticamente.',
+                        style: theme.textTheme.bodySmall?.copyWith(
+                          color: colorScheme.onSurfaceVariant,
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+                const SizedBox(width: 4),
+                TextButton(
+                  onPressed: _openShortcutsSetupSheet,
+                  child: const Text('Ver guía'),
+                ),
+                IconButton(
+                  tooltip: 'Ocultar recordatorio',
+                  visualDensity: VisualDensity.compact,
+                  icon: const Icon(Icons.close, size: 18),
+                  onPressed: () {
+                    setState(() {
+                      _isShortcutsReminderDismissed = true;
+                    });
+                  },
+                ),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
+    final isIOS = Theme.of(context).platform == TargetPlatform.iOS;
+
     return ListenableBuilder(
       listenable: _controller,
       builder: (context, _) {
+        final showIosShortcutsReminder = isIOS &&
+            !_isShortcutsReminderDismissed &&
+            _pendingDrafts.isEmpty &&
+            !_hasApplePayExpenses;
+
         return DefaultTabController(
           length: 2,
           child: Scaffold(
@@ -320,6 +439,12 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                       child: const Icon(Icons.inbox_outlined),
                     ),
                     onPressed: _openDetectedExpensesInbox,
+                  ),
+                if (isIOS)
+                  IconButton(
+                    tooltip: 'Configurar Atajos de Apple',
+                    icon: const Icon(Icons.bolt_outlined),
+                    onPressed: _openShortcutsSetupSheet,
                   ),
                 if (widget.notificationService != null)
                   IconButton(
@@ -338,6 +463,11 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
             body: Column(
               children: [
                 PendingSummaryCard(summary: _controller.summary),
+                // Guía de configuración específica por plataforma:
+                // - iOS: automatización de Apple Atajos (Cartera / Transacción).
+                // - Android (futuro Hito 4): acceso a notificaciones del sistema.
+                if (showIosShortcutsReminder)
+                  _buildIosShortcutsReminderCard(context),
                 if (_controller.isLoading &&
                     _controller.expenses.isEmpty &&
                     _controller.peopleDebts.isEmpty)

@@ -1,6 +1,7 @@
 import 'package:cuadralo/data/data.dart';
 import 'package:cuadralo/domain/domain.dart';
 import 'package:cuadralo/presentation/presentation.dart';
+import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
@@ -1112,5 +1113,130 @@ void main() {
     expect(sofiaRect.top, greaterThanOrEqualTo(viewportRect.top));
     expect(sofiaRect.bottom, lessThanOrEqualTo(viewportRect.bottom));
     expect(sofiaRect.bottom, lessThanOrEqualTo(keyboardTop));
+  });
+
+  testWidgets(
+      'HomeScreen on iOS shows Shortcuts guide access, opens 3-step ShortcutsSetupSheet and handles shortcuts:// safely',
+      (WidgetTester tester) async {
+    debugDefaultTargetPlatformOverride = TargetPlatform.iOS;
+    try {
+      var openCalls = 0;
+      var shouldSucceed = true;
+      var shouldThrow = false;
+
+      await tester.pumpWidget(
+        CuadraLoApp(
+          contactRepository: contactRepository,
+          expenseRepository: expenseRepository,
+          deviceContactsGateway: _FakeDeviceContactsGateway(),
+          onOpenShortcuts: () async {
+            openCalls++;
+            if (shouldThrow) {
+              throw PlatformException(code: 'UNAVAILABLE');
+            }
+            return shouldSucceed;
+          },
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      // En iOS aparecen tanto el acceso en cabecera como la tarjeta recordatorio.
+      final headerButton = find.byTooltip('Configurar Atajos de Apple');
+      expect(headerButton, findsOneWidget);
+      expect(find.text('Activa la captura con Apple Pay'), findsOneWidget);
+      expect(find.text('Ver guía'), findsOneWidget);
+
+      // Abrir la guía desde la tarjeta recordatorio y verificar los 3 pasos.
+      await tester.tap(find.text('Ver guía'));
+      await tester.pumpAndSettle();
+
+      expect(find.byType(ShortcutsSetupSheet), findsOneWidget);
+      expect(find.text('Configurar Atajos de Apple'), findsOneWidget);
+      expect(
+        find.textContaining('Automatización > + > Transacción'),
+        findsOneWidget,
+      );
+      expect(
+        find.textContaining('Ejecutar inmediatamente'),
+        findsWidgets,
+      );
+      expect(
+        find.textContaining('Registrar gasto detectado'),
+        findsWidgets,
+      );
+      expect(find.text('Importe'), findsOneWidget);
+      expect(find.text('Comercio'), findsOneWidget);
+
+      // Caso 1: apertura correcta de shortcuts:// sin aviso de error.
+      await tester.tap(find.text('Abrir Atajos'));
+      await tester.pumpAndSettle();
+      expect(openCalls, 1);
+      expect(find.textContaining('No se pudo abrir la app Atajos'), findsNothing);
+
+      // Caso 2: apertura fallida (retorna false) -> muestra aviso en español.
+      shouldSucceed = false;
+      await tester.tap(find.text('Abrir Atajos'));
+      await tester.pumpAndSettle();
+      expect(openCalls, 2);
+      expect(
+        find.textContaining('No se pudo abrir la app Atajos'),
+        findsOneWidget,
+      );
+
+      // Caso 3: excepción al lanzar -> controlada sin propagar fallo.
+      shouldThrow = true;
+      await tester.tap(find.text('Abrir Atajos'));
+      await tester.pumpAndSettle();
+      expect(openCalls, 3);
+      expect(
+        find.textContaining('No se pudo abrir la app Atajos'),
+        findsOneWidget,
+      );
+
+      // Cerrar la guía y descartar la tarjeta recordatorio.
+      await tester.tap(find.text('Entendido'));
+      await tester.pumpAndSettle();
+      expect(find.byType(ShortcutsSetupSheet), findsNothing);
+
+      await tester.tap(find.byTooltip('Ocultar recordatorio'));
+      await tester.pumpAndSettle();
+      expect(find.text('Activa la captura con Apple Pay'), findsNothing);
+
+      // El botón de cabecera sigue permitiendo reabrir la guía en cualquier momento.
+      await tester.tap(headerButton);
+      await tester.pumpAndSettle();
+      expect(find.byType(ShortcutsSetupSheet), findsOneWidget);
+    } finally {
+      debugDefaultTargetPlatformOverride = null;
+    }
+  });
+
+  testWidgets(
+      'HomeScreen on Android hides Apple Shortcuts guide access and ShortcutsSetupSheet.show does not open',
+      (WidgetTester tester) async {
+    debugDefaultTargetPlatformOverride = TargetPlatform.android;
+    try {
+      await tester.pumpWidget(
+        CuadraLoApp(
+          contactRepository: contactRepository,
+          expenseRepository: expenseRepository,
+          deviceContactsGateway: _FakeDeviceContactsGateway(),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      expect(find.byTooltip('Configurar Atajos de Apple'), findsNothing);
+      expect(find.text('Activa la captura con Apple Pay'), findsNothing);
+      expect(find.text('Ver guía'), findsNothing);
+      expect(find.byType(ShortcutsSetupSheet), findsNothing);
+
+      // Incluso si se invoca ShortcutsSetupSheet.show en Android, no debe abrirse.
+      final homeContext = tester.element(find.byType(HomeScreen));
+      await ShortcutsSetupSheet.show(homeContext);
+      await tester.pumpAndSettle();
+      expect(find.byType(ShortcutsSetupSheet), findsNothing);
+    } finally {
+      debugDefaultTargetPlatformOverride = null;
+    }
   });
 }
