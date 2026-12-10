@@ -20,6 +20,10 @@ class NativePaymentCaptureService {
   static const String getPendingExpensesMethod = 'getPendingExpenses';
   static const String clearAllPendingExpensesMethod = 'clearAllPendingExpenses';
   static const String openShortcutsAppMethod = 'openShortcutsApp';
+  static const String isNotificationListenerEnabledMethod =
+      'isNotificationListenerEnabled';
+  static const String openNotificationListenerSettingsMethod =
+      'openNotificationListenerSettings';
 
   final MethodChannel _channel;
   final StreamController<DetectedExpenseDraft> _controller =
@@ -117,6 +121,54 @@ class NativePaymentCaptureService {
     try {
       final opened = await targetChannel.invokeMethod<bool>(
         openShortcutsAppMethod,
+      );
+      return opened ?? false;
+    } on MissingPluginException {
+      return false;
+    } on PlatformException {
+      return false;
+    }
+  }
+
+  /// Comprueba en Android si el servicio de **Acceso a notificaciones** tiene
+  /// permiso concedido por el usuario.
+  Future<bool> isNotificationListenerEnabled() {
+    return checkNotificationListenerEnabled(channel: _channel);
+  }
+
+  /// Variante estática para comprobar el permiso de **Acceso a notificaciones**
+  /// en Android sin crear suscripciones de stream.
+  static Future<bool> checkNotificationListenerEnabled({
+    MethodChannel? channel,
+  }) async {
+    final targetChannel = channel ?? const MethodChannel(channelName);
+    try {
+      final enabled = await targetChannel.invokeMethod<bool>(
+        isNotificationListenerEnabledMethod,
+      );
+      return enabled ?? false;
+    } on MissingPluginException {
+      return false;
+    } on PlatformException {
+      return false;
+    }
+  }
+
+  /// Abre los ajustes del sistema de **Acceso a notificaciones** en Android
+  /// (`Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS`).
+  Future<bool> openNotificationListenerSettings() {
+    return launchNotificationListenerSettings(channel: _channel);
+  }
+
+  /// Variante estática para abrir los ajustes de **Acceso a notificaciones**
+  /// en Android de forma segura sin propagar excepciones.
+  static Future<bool> launchNotificationListenerSettings({
+    MethodChannel? channel,
+  }) async {
+    final targetChannel = channel ?? const MethodChannel(channelName);
+    try {
+      final opened = await targetChannel.invokeMethod<bool>(
+        openNotificationListenerSettingsMethod,
       );
       return opened ?? false;
     } on MissingPluginException {

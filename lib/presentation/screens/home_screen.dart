@@ -14,6 +14,7 @@ import '../controllers/dashboard_controller.dart';
 import '../utils/formatters.dart';
 import '../widgets/detected_expenses_inbox_sheet.dart';
 import '../widgets/expenses_tab_view.dart';
+import '../widgets/notification_listener_setup_sheet.dart';
 import '../widgets/pending_summary_card.dart';
 import '../widgets/people_tab_view.dart';
 import '../widgets/settle_debt_sheet.dart';
@@ -33,6 +34,8 @@ class HomeScreen extends StatefulWidget {
     this.paymentCaptureService,
     this.deviceContactsGateway,
     this.onOpenShortcuts,
+    this.onCheckNotificationListenerEnabled,
+    this.onOpenNotificationListenerSettings,
   });
 
   final ContactRepository contactRepository;
@@ -41,6 +44,8 @@ class HomeScreen extends StatefulWidget {
   final NativePaymentCaptureService? paymentCaptureService;
   final DeviceContactsGateway? deviceContactsGateway;
   final Future<bool> Function()? onOpenShortcuts;
+  final Future<bool> Function()? onCheckNotificationListenerEnabled;
+  final Future<bool> Function()? onOpenNotificationListenerSettings;
 
   @override
   State<HomeScreen> createState() => _HomeScreenState();
@@ -53,6 +58,9 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
   List<DetectedExpenseDraft> _pendingDrafts = const [];
   bool _isShowingSheet = false;
   bool _isShortcutsReminderDismissed = false;
+  bool _isNotificationListenerEnabled = false;
+  bool _hasCheckedNotificationListener = false;
+  bool _isAndroidListenerReminderDismissed = false;
 
   bool get _hasApplePayExpenses => _controller.expenses.any(
         (item) => item.expense.source == ExpenseSource.applePay,
@@ -72,6 +80,9 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     _controller.load();
     _setupPaymentCapture();
     _requestNotificationPermissionsSilently();
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      unawaited(_refreshNotificationListenerStatus());
+    });
   }
 
   @override
@@ -86,6 +97,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
   void didChangeAppLifecycleState(AppLifecycleState state) {
     if (state == AppLifecycleState.resumed) {
       unawaited(_refreshPendingDrafts());
+      unawaited(_refreshNotificationListenerStatus());
     }
   }
 
@@ -237,6 +249,94 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
         context,
         onOpenShortcuts: _handleOpenShortcutsApp,
       );
+    } finally {
+      _isShowingSheet = false;
+    }
+  }
+
+  Future<bool> _handleCheckNotificationListenerEnabled() {
+    final customChecker = widget.onCheckNotificationListenerEnabled;
+    if (customChecker != null) {
+      return customChecker();
+    }
+    final captureService = widget.paymentCaptureService;
+    if (captureService != null) {
+      return captureService.isNotificationListenerEnabled();
+    }
+    return NativePaymentCaptureService.checkNotificationListenerEnabled();
+  }
+
+  Future<bool> _handleOpenNotificationListenerSettings() {
+    final customOpener = widget.onOpenNotificationListenerSettings;
+    if (customOpener != null) {
+      return customOpener();
+    }
+    final captureService = widget.paymentCaptureService;
+    if (captureService != null) {
+      return captureService.openNotificationListenerSettings();
+    }
+    return NativePaymentCaptureService.launchNotificationListenerSettings();
+  }
+
+  Future<void> _refreshNotificationListenerStatus() async {
+    if (!mounted || Theme.of(context).platform != TargetPlatform.android) return;
+
+    var enabled = false;
+    try {
+      enabled = await _handleCheckNotificationListenerEnabled();
+    } catch (_) {
+      enabled = false;
+    }
+
+    if (!mounted) return;
+    setState(() {
+      _isNotificationListenerEnabled = enabled;
+      _hasCheckedNotificationListener = true;
+    });
+  }
+
+  Future<void> _openNotificationListenerSettingsDirect() async {
+    if (!mounted || Theme.of(context).platform != TargetPlatform.android) return;
+
+    var opened = false;
+    try {
+      opened = await _handleOpenNotificationListenerSettings();
+    } catch (_) {
+      opened = false;
+    }
+
+    if (!mounted) return;
+    if (!opened) {
+      _showSnackBar(
+        'No se pudieron abrir los ajustes de Acceso a notificaciones.',
+      );
+    }
+  }
+
+  Future<void> _openNotificationListenerSetupSheet() async {
+    if (!mounted ||
+        _isShowingSheet ||
+        Theme.of(context).platform != TargetPlatform.android) {
+      return;
+    }
+    _isShowingSheet = true;
+
+    try {
+      await _refreshNotificationListenerStatus();
+      if (!mounted) return;
+
+      final updatedStatus = await NotificationListenerSetupSheet.show(
+        context,
+        initialEnabled: _isNotificationListenerEnabled,
+        onCheckEnabled: _handleCheckNotificationListenerEnabled,
+        onOpenSettings: _handleOpenNotificationListenerSettings,
+      );
+      if (updatedStatus != null && mounted) {
+        setState(() {
+          _isNotificationListenerEnabled = updatedStatus;
+          _hasCheckedNotificationListener = true;
+        });
+      }
     } finally {
       _isShowingSheet = false;
     }
@@ -412,9 +512,84 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     );
   }
 
+  Widget _buildAndroidNotificationListenerCard(BuildContext context) {
+    final theme = Theme.of(context);
+    final colorScheme = theme.colorScheme;
+
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(16, 4, 16, 8),
+      child: Card(
+        margin: EdgeInsets.zero,
+        elevation: 0,
+        color: colorScheme.surfaceContainerLow,
+        shape: RoundedRectangleBorder(
+          borderRadius: BorderRadius.circular(16),
+          side: BorderSide(
+            color: colorScheme.outlineVariant.withValues(alpha: 0.7),
+          ),
+        ),
+        child: InkWell(
+          borderRadius: BorderRadius.circular(16),
+          onTap: _openNotificationListenerSetupSheet,
+          child: Padding(
+            padding: const EdgeInsets.fromLTRB(14, 12, 8, 12),
+            child: Row(
+              children: [
+                CircleAvatar(
+                  radius: 18,
+                  backgroundColor: colorScheme.secondaryContainer,
+                  foregroundColor: colorScheme.onSecondaryContainer,
+                  child: const Icon(Icons.notification_add_outlined, size: 20),
+                ),
+                const SizedBox(width: 12),
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        'Activa la detección de pagos',
+                        style: theme.textTheme.titleSmall?.copyWith(
+                          fontWeight: FontWeight.w600,
+                        ),
+                      ),
+                      const SizedBox(height: 2),
+                      Text(
+                        'Concede acceso a notificaciones para capturar pagos de Google Wallet y tus bancos.',
+                        style: theme.textTheme.bodySmall?.copyWith(
+                          color: colorScheme.onSurfaceVariant,
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+                const SizedBox(width: 4),
+                TextButton(
+                  onPressed: _openNotificationListenerSettingsDirect,
+                  child: const Text('Abrir ajustes'),
+                ),
+                IconButton(
+                  tooltip: 'Ocultar aviso',
+                  visualDensity: VisualDensity.compact,
+                  icon: const Icon(Icons.close, size: 18),
+                  onPressed: () {
+                    setState(() {
+                      _isAndroidListenerReminderDismissed = true;
+                    });
+                  },
+                ),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
-    final isIOS = Theme.of(context).platform == TargetPlatform.iOS;
+    final platform = Theme.of(context).platform;
+    final isIOS = platform == TargetPlatform.iOS;
+    final isAndroid = platform == TargetPlatform.android;
 
     return ListenableBuilder(
       listenable: _controller,
@@ -423,6 +598,10 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
             !_isShortcutsReminderDismissed &&
             _pendingDrafts.isEmpty &&
             !_hasApplePayExpenses;
+        final showAndroidListenerReminder = isAndroid &&
+            _hasCheckedNotificationListener &&
+            !_isNotificationListenerEnabled &&
+            !_isAndroidListenerReminderDismissed;
 
         return DefaultTabController(
           length: 2,
@@ -446,6 +625,20 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                     icon: const Icon(Icons.bolt_outlined),
                     onPressed: _openShortcutsSetupSheet,
                   ),
+                if (isAndroid)
+                  IconButton(
+                    tooltip: 'Acceso a notificaciones',
+                    icon: Badge(
+                      isLabelVisible: _hasCheckedNotificationListener &&
+                          !_isNotificationListenerEnabled,
+                      child: Icon(
+                        _isNotificationListenerEnabled
+                            ? Icons.notifications_active_outlined
+                            : Icons.notification_add_outlined,
+                      ),
+                    ),
+                    onPressed: _openNotificationListenerSetupSheet,
+                  ),
                 if (widget.notificationService != null)
                   IconButton(
                     tooltip: 'Permisos de notificaciones',
@@ -465,9 +658,11 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                 PendingSummaryCard(summary: _controller.summary),
                 // Guía de configuración específica por plataforma:
                 // - iOS: automatización de Apple Atajos (Cartera / Transacción).
-                // - Android (futuro Hito 4): acceso a notificaciones del sistema.
+                // - Android: acceso a notificaciones del sistema (NotificationListenerService).
                 if (showIosShortcutsReminder)
                   _buildIosShortcutsReminderCard(context),
+                if (showAndroidListenerReminder)
+                  _buildAndroidNotificationListenerCard(context),
                 if (_controller.isLoading &&
                     _controller.expenses.isEmpty &&
                     _controller.peopleDebts.isEmpty)

@@ -227,6 +227,61 @@ void main() {
       expect(await service.openShortcutsApp(), isFalse);
     });
 
+    test(
+        'isNotificationListenerEnabled returns native boolean and defaults to false safely',
+        () async {
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+          .setMockMethodCallHandler(channel, (call) async {
+        recordedCalls.add(call);
+        if (call.method ==
+            NativePaymentCaptureService.isNotificationListenerEnabledMethod) {
+          return true;
+        }
+        return false;
+      });
+
+      expect(await service.isNotificationListenerEnabled(), isTrue);
+      expect(recordedCalls.single.method, 'isNotificationListenerEnabled');
+
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+          .setMockMethodCallHandler(channel, null);
+      expect(await service.isNotificationListenerEnabled(), isFalse);
+
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+          .setMockMethodCallHandler(channel, (call) async {
+        throw PlatformException(code: 'UNAVAILABLE');
+      });
+      expect(await service.isNotificationListenerEnabled(), isFalse);
+    });
+
+    test(
+        'openNotificationListenerSettings returns true when Android settings open and handles errors safely',
+        () async {
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+          .setMockMethodCallHandler(channel, (call) async {
+        recordedCalls.add(call);
+        if (call.method ==
+            NativePaymentCaptureService
+                .openNotificationListenerSettingsMethod) {
+          return true;
+        }
+        return false;
+      });
+
+      expect(await service.openNotificationListenerSettings(), isTrue);
+      expect(recordedCalls.single.method, 'openNotificationListenerSettings');
+
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+          .setMockMethodCallHandler(channel, null);
+      expect(await service.openNotificationListenerSettings(), isFalse);
+
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+          .setMockMethodCallHandler(channel, (call) async {
+        throw PlatformException(code: 'UNAVAILABLE');
+      });
+      expect(await service.openNotificationListenerSettings(), isFalse);
+    });
+
     test('parseDraft ignores invalid payloads and normalizes fallback values',
         () {
       expect(NativePaymentCaptureService.parseDraft(null), isNull);

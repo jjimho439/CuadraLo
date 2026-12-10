@@ -1239,4 +1239,165 @@ void main() {
       debugDefaultTargetPlatformOverride = null;
     }
   });
+
+  testWidgets(
+      'HomeScreen on Android shows notification listener access, opens settings safely and updates when permission is granted',
+      (WidgetTester tester) async {
+    debugDefaultTargetPlatformOverride = TargetPlatform.android;
+    try {
+      var isListenerEnabled = false;
+      var checkCalls = 0;
+      var openSettingsCalls = 0;
+      var openShouldSucceed = true;
+      var openShouldThrow = false;
+
+      await tester.pumpWidget(
+        CuadraLoApp(
+          contactRepository: contactRepository,
+          expenseRepository: expenseRepository,
+          deviceContactsGateway: _FakeDeviceContactsGateway(),
+          onCheckNotificationListenerEnabled: () async {
+            checkCalls++;
+            return isListenerEnabled;
+          },
+          onOpenNotificationListenerSettings: () async {
+            openSettingsCalls++;
+            if (openShouldThrow) {
+              throw PlatformException(code: 'UNAVAILABLE');
+            }
+            return openShouldSucceed;
+          },
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      // En Android con permiso pendiente se muestran el acceso en cabecera y el aviso discreto.
+      expect(checkCalls, greaterThanOrEqualTo(1));
+      final headerButton = find.byTooltip('Acceso a notificaciones');
+      expect(headerButton, findsOneWidget);
+      expect(find.text('Activa la detección de pagos'), findsOneWidget);
+      expect(find.text('Abrir ajustes'), findsOneWidget);
+
+      // Pulsar Abrir ajustes desde el aviso abre los ajustes del sistema.
+      await tester.tap(find.text('Abrir ajustes'));
+      await tester.pumpAndSettle();
+      expect(openSettingsCalls, 1);
+
+      // Abrir la hoja modal de Acceso a notificaciones desde el botón de cabecera.
+      await tester.tap(headerButton);
+      await tester.pumpAndSettle();
+
+      expect(find.byType(NotificationListenerSetupSheet), findsOneWidget);
+      expect(find.text('Permiso pendiente de activar'), findsOneWidget);
+
+      // Caso de fallo al abrir ajustes dentro de la hoja modal -> aviso en español.
+      openShouldSucceed = false;
+      final sheetOpenButton = find.descendant(
+        of: find.byType(NotificationListenerSetupSheet),
+        matching: find.text('Abrir ajustes'),
+      );
+      await tester.tap(sheetOpenButton);
+      await tester.pumpAndSettle();
+      expect(openSettingsCalls, 2);
+      expect(
+        find.textContaining('No se pudieron abrir los ajustes'),
+        findsOneWidget,
+      );
+
+      // Caso de excepción al abrir ajustes -> controlada sin propagar fallo.
+      openShouldThrow = true;
+      await tester.tap(sheetOpenButton);
+      await tester.pumpAndSettle();
+      expect(openSettingsCalls, 3);
+      expect(
+        find.textContaining('No se pudieron abrir los ajustes'),
+        findsOneWidget,
+      );
+
+      // Al conceder el permiso y pulsar Comprobar estado, cambia a Permiso concedido
+      // y al cerrar se oculta el aviso discreto en HomeScreen.
+      isListenerEnabled = true;
+      await tester.tap(find.text('Comprobar estado'));
+      await tester.pumpAndSettle();
+      expect(find.text('Permiso concedido'), findsOneWidget);
+
+      await tester.tap(
+        find.descendant(
+          of: find.byType(NotificationListenerSetupSheet),
+          matching: find.byTooltip('Cerrar'),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      expect(find.byType(NotificationListenerSetupSheet), findsNothing);
+      expect(find.text('Activa la detección de pagos'), findsNothing);
+      // El botón discreto de cabecera permanece disponible en Android.
+      expect(headerButton, findsOneWidget);
+    } finally {
+      debugDefaultTargetPlatformOverride = null;
+    }
+  });
+
+  testWidgets(
+      'HomeScreen on iOS hides Android notification listener access and NotificationListenerSetupSheet.show does not open',
+      (WidgetTester tester) async {
+    debugDefaultTargetPlatformOverride = TargetPlatform.iOS;
+    try {
+      var checkCalls = 0;
+
+      await tester.pumpWidget(
+        CuadraLoApp(
+          contactRepository: contactRepository,
+          expenseRepository: expenseRepository,
+          deviceContactsGateway: _FakeDeviceContactsGateway(),
+          onCheckNotificationListenerEnabled: () async {
+            checkCalls++;
+            return false;
+          },
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      expect(checkCalls, 0);
+      expect(find.byTooltip('Acceso a notificaciones'), findsNothing);
+      expect(find.text('Activa la detección de pagos'), findsNothing);
+      expect(find.text('Abrir ajustes'), findsNothing);
+      expect(find.byType(NotificationListenerSetupSheet), findsNothing);
+
+      // Incluso si se invoca NotificationListenerSetupSheet.show en iOS, no debe abrirse.
+      final homeContext = tester.element(find.byType(HomeScreen));
+      final result = await NotificationListenerSetupSheet.show(
+        homeContext,
+        initialEnabled: false,
+      );
+      await tester.pumpAndSettle();
+      expect(result, isNull);
+      expect(find.byType(NotificationListenerSetupSheet), findsNothing);
+    } finally {
+      debugDefaultTargetPlatformOverride = null;
+    }
+  });
+
+  testWidgets(
+      'HomeScreen on desktop hides both iOS Shortcuts and Android notification listener prompts',
+      (WidgetTester tester) async {
+    debugDefaultTargetPlatformOverride = TargetPlatform.macOS;
+    try {
+      await tester.pumpWidget(
+        CuadraLoApp(
+          contactRepository: contactRepository,
+          expenseRepository: expenseRepository,
+          deviceContactsGateway: _FakeDeviceContactsGateway(),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      expect(find.byTooltip('Configurar Atajos de Apple'), findsNothing);
+      expect(find.text('Activa la captura con Apple Pay'), findsNothing);
+      expect(find.byTooltip('Acceso a notificaciones'), findsNothing);
+      expect(find.text('Activa la detección de pagos'), findsNothing);
+    } finally {
+      debugDefaultTargetPlatformOverride = null;
+    }
+  });
 }

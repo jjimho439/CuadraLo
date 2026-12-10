@@ -17,6 +17,8 @@ class CuadraLoApp extends StatelessWidget {
     this.paymentCaptureService,
     this.deviceContactsGateway,
     this.onOpenShortcuts,
+    this.onCheckNotificationListenerEnabled,
+    this.onOpenNotificationListenerSettings,
   });
 
   final ContactRepository contactRepository;
@@ -25,6 +27,8 @@ class CuadraLoApp extends StatelessWidget {
   final NativePaymentCaptureService? paymentCaptureService;
   final DeviceContactsGateway? deviceContactsGateway;
   final Future<bool> Function()? onOpenShortcuts;
+  final Future<bool> Function()? onCheckNotificationListenerEnabled;
+  final Future<bool> Function()? onOpenNotificationListenerSettings;
 
   @override
   Widget build(BuildContext context) {
@@ -40,6 +44,8 @@ class CuadraLoApp extends StatelessWidget {
         paymentCaptureService: paymentCaptureService,
         deviceContactsGateway: deviceContactsGateway,
         onOpenShortcuts: onOpenShortcuts,
+        onCheckNotificationListenerEnabled: onCheckNotificationListenerEnabled,
+        onOpenNotificationListenerSettings: onOpenNotificationListenerSettings,
       ),
     );
   }
